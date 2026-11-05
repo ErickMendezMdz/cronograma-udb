@@ -419,7 +419,7 @@ export function PrettySalonDashboard() {
                   <SectionTitle
                     label="Caja"
                     title="Saldos en caja"
-                    description="Saldo de meses anteriores más ingresos y gastos pagados del mes, ajustado por traslados y préstamos. El sobrante se arrastra automáticamente."
+                    description="El arrastre comienza en octubre de 2026, sin incluir saldos anteriores. Desde noviembre se suma el sobrante acumulado a los movimientos del mes."
                   />
                   <PrettyPaymentMethodBreakdown items={paymentBreakdown} />
                 </div>

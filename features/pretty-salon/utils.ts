@@ -337,6 +337,8 @@ export function buildCashBalances(
   cashTransfers: SalonCashTransfer[],
   loanMovements: SalonLoanMovement[]
 ) {
+  // Octubre de 2026 inicia el arrastre; los meses previos conservan su caja mensual.
+  const firstMonth = month >= "2026-10" ? "2026-10" : month;
   const grouped = new Map<string, {
     method: string;
     openingBalance: number;
@@ -350,7 +352,7 @@ export function buildCashBalances(
 
   function apply(date: string, method: string, field: "income" | "expense" | "transferIn" | "transferOut" | "loanIn" | "loanOut", amount: number) {
     const movementMonth = date.slice(0, 7);
-    if (movementMonth > month) return;
+    if (movementMonth < firstMonth || movementMonth > month) return;
     const key = normalizeCashMethod(method);
     const item = grouped.get(key) ?? {
       method: key, openingBalance: 0, income: 0, expense: 0,
