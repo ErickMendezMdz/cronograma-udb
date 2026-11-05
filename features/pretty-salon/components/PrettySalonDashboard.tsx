@@ -126,7 +126,6 @@ export function PrettySalonDashboard() {
     pendingExpenses,
     totalPendingExpenses,
     netProfit,
-    projectedProfit,
     margin,
     incomeBreakdown,
     expenseBreakdown,
@@ -136,6 +135,8 @@ export function PrettySalonDashboard() {
     dailyTrend,
     trendMax,
     paymentBreakdown,
+    cashOpeningBalance,
+    cashBalance,
     cashTransferVolume,
     loanedBalance,
     clientRows,
@@ -418,7 +419,7 @@ export function PrettySalonDashboard() {
                   <SectionTitle
                     label="Caja"
                     title="Saldos en caja"
-                    description="Ingresos menos gastos pagados, ajustado por traslados internos del mes."
+                    description="Saldo de meses anteriores más ingresos y gastos pagados del mes, ajustado por traslados y préstamos. El sobrante se arrastra automáticamente."
                   />
                   <PrettyPaymentMethodBreakdown items={paymentBreakdown} />
                 </div>
@@ -481,11 +482,15 @@ export function PrettySalonDashboard() {
                   />
                   <div className="mt-5 space-y-4 text-sm">
                     <div className="flex items-center justify-between gap-4 border-b border-[#30333a] pb-3">
-                      <span className="text-[#aeb5bf]">Saldo real</span>
-                      <span className="font-semibold text-[#f7f9fb]">{money.format(netProfit)}</span>
+                      <span className="text-[#aeb5bf]">Saldo de meses anteriores</span>
+                      <span className="font-semibold text-[#f7f9fb]">{money.format(cashOpeningBalance)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 border-b border-[#30333a] pb-3">
-                      <span className="text-[#aeb5bf]">Por cobrar</span>
+                      <span className="text-[#aeb5bf]">Saldo disponible acumulado</span>
+                      <span className="font-semibold text-[#f7f9fb]">{money.format(cashBalance)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-4 border-b border-[#30333a] pb-3">
+                      <span className="text-[#aeb5bf]">Por cobrar del mes</span>
                       <span className="font-semibold text-[#ffe06b]">{money.format(pendingIncome)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 border-b border-[#30333a] pb-3">
@@ -495,7 +500,7 @@ export function PrettySalonDashboard() {
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-4 border-b border-[#30333a] pb-3">
-                      <span className="text-[#aeb5bf]">Pagado</span>
+                      <span className="text-[#aeb5bf]">Pagado del mes</span>
                       <span className="font-semibold text-[#ff8aa1]">{money.format(paidExpenses)}</span>
                     </div>
                     <div className="flex items-center justify-between gap-4 border-b border-[#30333a] pb-3">
@@ -518,7 +523,7 @@ export function PrettySalonDashboard() {
                     <div className="flex items-center justify-between gap-4">
                       <span className="text-[#aeb5bf]">Saldo proyectado</span>
                       <span className="font-semibold text-[#70d6ff]">
-                        {money.format(projectedProfit)}
+                        {money.format(cashBalance + pendingIncome - totalPendingExpenses)}
                       </span>
                     </div>
                   </div>

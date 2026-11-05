@@ -38,6 +38,7 @@ import type {
 import {
   allocateExpensePayments,
   buildBreakdown,
+  buildCashBalances,
   buildValueBreakdown,
   clearLegacyTransactions,
   currentMonthISO,
@@ -945,79 +946,12 @@ export function usePrettySalon() {
     ...dailyTrend.flatMap((item) => [item.income, item.expense])
   );
 
-  const paymentBreakdown = useMemo(() => {
-    const grouped = new Map<
-      string,
-      {
-        method: string;
-        income: number;
-        expense: number;
-        transferIn: number;
-        transferOut: number;
-        loanOut: number;
-        loanIn: number;
-      }
-    >();
+  const paymentBreakdown = useMemo(() => buildCashBalances(
+    selectedMonth, transactions, expensePayments, cashTransfers, loanMovements
+  ), [selectedMonth, transactions, expensePayments, cashTransfers, loanMovements]);
 
-    function getMethod(method: string) {
-      const key = normalizeCashMethod(method);
-      const current = grouped.get(key) ?? {
-        method: key,
-        income: 0,
-        expense: 0,
-        transferIn: 0,
-        transferOut: 0,
-        loanOut: 0,
-        loanIn: 0,
-      };
-
-      grouped.set(key, current);
-      return current;
-    }
-
-    for (const item of monthlyTransactions.filter((tx) => tx.status === "paid")) {
-      const current = getMethod(item.paymentMethod);
-
-      if (item.kind === "income") {
-        current.income += item.amount;
-      } else {
-        current.expense += item.amount;
-      }
-
-    }
-
-    for (const item of monthlyExpensePayments.filter((payment) => !isDonationPayment(payment.paymentMethod))) {
-      getMethod(item.paymentMethod).expense += item.amount;
-    }
-
-    for (const item of monthlyCashTransfers) {
-      getMethod(item.fromMethod).transferOut += item.amount;
-      getMethod(item.toMethod).transferIn += item.amount;
-    }
-
-    for (const item of monthlyLoanMovements) {
-      if (item.movementType === "borrow") {
-        getMethod(item.paymentMethod).loanOut += item.amount;
-      } else {
-        getMethod(item.paymentMethod).loanIn += item.amount;
-      }
-    }
-
-    return [...grouped.values()]
-      .map((item) => ({
-        ...item,
-        transferNet: item.transferIn - item.transferOut,
-        loanNet: item.loanIn - item.loanOut,
-        balance:
-          item.income -
-          item.expense +
-          item.transferIn -
-          item.transferOut +
-          item.loanIn -
-          item.loanOut,
-      }))
-      .sort((a, b) => b.balance - a.balance);
-  }, [monthlyCashTransfers, monthlyExpensePayments, monthlyLoanMovements, monthlyTransactions]);
+  const cashOpeningBalance = paymentBreakdown.reduce((total, item) => total + item.openingBalance, 0);
+  const cashBalance = paymentBreakdown.reduce((total, item) => total + item.balance, 0);
 
   const cashTransferVolume = useMemo(() => {
     return monthlyCashTransfers.reduce((total, item) => total + item.amount, 0);
@@ -1206,6 +1140,8 @@ export function usePrettySalon() {
     dailyTrend,
     trendMax,
     paymentBreakdown,
+    cashOpeningBalance,
+    cashBalance,
     cashTransferVolume,
     loanedBalance,
     loanBalanceByMethod,

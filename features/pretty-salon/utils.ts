@@ -330,6 +330,72 @@ export function sumAmounts(items: SalonTransaction[]) {
   return items.reduce((total, item) => total + item.amount, 0);
 }
 
+export function buildCashBalances(
+  month: string,
+  transactions: SalonTransaction[],
+  expensePayments: SalonExpensePayment[],
+  cashTransfers: SalonCashTransfer[],
+  loanMovements: SalonLoanMovement[]
+) {
+  const grouped = new Map<string, {
+    method: string;
+    openingBalance: number;
+    income: number;
+    expense: number;
+    transferIn: number;
+    transferOut: number;
+    loanIn: number;
+    loanOut: number;
+  }>();
+
+  function apply(date: string, method: string, field: "income" | "expense" | "transferIn" | "transferOut" | "loanIn" | "loanOut", amount: number) {
+    const movementMonth = date.slice(0, 7);
+    if (movementMonth > month) return;
+    const key = normalizeCashMethod(method);
+    const item = grouped.get(key) ?? {
+      method: key, openingBalance: 0, income: 0, expense: 0,
+      transferIn: 0, transferOut: 0, loanIn: 0, loanOut: 0,
+    };
+    const value = Math.round(amount * 100);
+    if (movementMonth < month) {
+      const outgoing = field === "expense" || field === "transferOut" || field === "loanOut";
+      item.openingBalance += outgoing ? -value : value;
+    } else {
+      item[field] += value;
+    }
+    grouped.set(key, item);
+  }
+
+  for (const item of transactions) {
+    if (item.status !== "paid") continue;
+    apply(item.date, item.paymentMethod, item.kind === "income" ? "income" : "expense", item.amount);
+  }
+  for (const item of expensePayments) {
+    if (!isDonationPayment(item.paymentMethod)) apply(item.date, item.paymentMethod, "expense", item.amount);
+  }
+  for (const item of cashTransfers) {
+    apply(item.date, item.fromMethod, "transferOut", item.amount);
+    apply(item.date, item.toMethod, "transferIn", item.amount);
+  }
+  for (const item of loanMovements) {
+    apply(item.date, item.paymentMethod, item.movementType === "borrow" ? "loanOut" : "loanIn", item.amount);
+  }
+
+  return [...grouped.values()].map((item) => ({
+    method: item.method,
+    openingBalance: item.openingBalance / 100,
+    income: item.income / 100,
+    expense: item.expense / 100,
+    transferIn: item.transferIn / 100,
+    transferOut: item.transferOut / 100,
+    loanIn: item.loanIn / 100,
+    loanOut: item.loanOut / 100,
+    transferNet: (item.transferIn - item.transferOut) / 100,
+    loanNet: (item.loanIn - item.loanOut) / 100,
+    balance: (item.openingBalance + item.income - item.expense + item.transferIn - item.transferOut + item.loanIn - item.loanOut) / 100,
+  })).sort((a, b) => b.balance - a.balance);
+}
+
 export function allocateExpensePayments(
   payments: SalonExpensePayment[],
   transactions: SalonTransaction[]
