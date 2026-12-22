@@ -6,7 +6,7 @@ cases as (select id, owner_id, case_type from public.reminder_shared_cases),
 people as (select p.* from public.reminder_case_participants p join cases c on c.id=p.case_id and c.owner_id=p.owner_id),
 purchases as (select p.*, c.case_type from public.reminder_shared_purchases p join cases c on c.id=p.case_id and c.owner_id=p.owner_id),
 payments as (select p.*, round(p.amount*100)::bigint cents from public.reminder_shared_payments p join people h on h.id=p.participant_id and h.case_id=p.case_id and h.owner_id=p.owner_id),
-funds as (select a.*, p.participant_id, round(a.amount*100)::bigint cents from public.reminder_fund_allocations a join payments p on p.id=a.payment_id and p.case_id=a.case_id and p.owner_id=a.owner_id),
+funds as (select a.id,a.owner_id,a.case_id,a.payment_id,a.amount,a.allocated_at,a.destination_type,a.card_id,a.account_id,p.participant_id,round(a.amount*100)::bigint cents from public.reminder_fund_allocations a join payments p on p.id=a.payment_id and p.case_id=a.case_id and p.owner_id=a.owner_id),
 shares as (
  select p.id purchase_id,p.case_id,p.owner_id,p.card_id,p.purchase_date,p.first_installment_date,p.case_type,
  h.id participant_id, s.id share_id, round(s.amount*100)::bigint stored_cents,round(p.amount*100)::bigint nominal,

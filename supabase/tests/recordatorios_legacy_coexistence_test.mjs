@@ -7,7 +7,8 @@ register("../../features/recordatorios/tests/typescript-loader.mjs", import.meta
 const { loadReminderData } = await import("../../features/recordatorios/services/remindersService.ts");
 const { caseTotals, getInstallmentCoverage, getParticipantBalances } = await import("../../features/recordatorios/utils.ts");
 const { getPersonBalances } = await import("../../features/recordatorios/personBalances.ts");
-const [sourcePath, firstPath, secondPath] = process.argv.slice(2);
+const [sourcePath, firstPath, secondPath, mode] = process.argv.slice(2);
+const selective = mode === "selective";
 assert.match(sourcePath, /^\/tmp\/recordatorios-db\.[^/]+\/blocked\.json$/);
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const { data } = read(sourcePath);
@@ -44,7 +45,7 @@ let cases = 0;
 let obligations = 0;
 for (const [index, owner] of owners.entries()) {
   const financial = financials[index];
-  assert.equal(financial.coverage.length, 0);
+  assert.equal(financial.coverage.length, selective && index === 0 ? 3 : 0);
   assert.equal(financial.managed.length, 0);
   assert.ok(financial.issues.length > 0);
   const old = await loadReminderData(client(null), owner, false);
@@ -61,6 +62,6 @@ for (const [index, owner] of owners.entries()) {
     obligations += getInstallmentCoverage(item).length * item.participants.length;
   }
 }
-assert.equal(cases, 4);
-assert.equal(obligations, 11);
-console.log(`Convivencia heredada: ${cases} casos, ${obligations} obligaciones; saldos de caso, persona, calendario y recarga idénticos sin reconstruir.`);
+assert.equal(cases, selective ? 6 : 4);
+assert.equal(obligations, selective ? 14 : 11);
+console.log(`Convivencia heredada: ${cases} casos, ${obligations} obligaciones; saldos de caso, persona, calendario y recarga idénticos ${selective ? "con reconstrucción selectiva" : "sin reconstruir"}.`);

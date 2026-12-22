@@ -36,17 +36,17 @@ Estas comprobaciones que generan movimientos se hacen en la instancia ficticia. 
 4. Interpretar `matching_verified` como obligaciones que coinciden **en el cálculo reproducible** y no tienen ambigüedad detectada de su caso; `different` cuenta obligaciones con diferencia numérica; `pending_review` cuenta las restantes con ambigüedad (las tres categorías son disjuntas). El cálculo anterior consume totales acumulados; la propuesta simula atribución FIFO por fuente con intersecciones de intervalos. No prueba qué depósito histórico financió una obligación. Los pagos compartidos solo tienen referencia histórica agregada por persona/tarjeta; su detalle por compra es inferido. Los empates muestran un orden reproducible de fecha de compra descendente e ID, y requieren confirmar la entrada histórica. La consulta marca casos que requieren revisión aunque sus importes coincidan.
 5. Resolver con Erick toda diferencia de centavos, referencia incompatible, responsabilidad faltante, crédito excedente, destino sobredestinado, abono TC sin tarjeta, pago directo sin destino coincidente y ambigüedad de orden/atribución. Los resultados que no se puedan comprobar quedan pendientes. La consulta marca también si detecta el esquema financiero nuevo, pues en ese caso la revisión del flujo legado no es suficiente. La separación entre crédito para deuda futura y fondos sin destinar debe mantenerse.
 
-La convivencia con el historial legado se comprobó localmente sobre cuatro casos y once obligaciones sin reconstrucción: los saldos del caso, por persona y calendario se conservaron al cargar el resumen y el detalle, el alta tradicional funcionó y la vista previa distribuida rechazó fuentes pendientes. La protección vigente opera por participante/caso y no constituye una selección explícita de casos habilitados. El plan histórico offline exige que todos los casos estén conformes. Para activar solo una parte de los casos reales, hace falta comprobar cada caso excluido y preparar la persistencia interna selectiva, con sus verificaciones.
+La persistencia selectiva usa [recordatorios_persistencia_selectiva.sql](recordatorios_persistencia_selectiva.sql), con el mismo cálculo de lectura y una transacción bajo bloqueo. Decide sobre los datos vigentes, sin exportarlos. Excluye todos los casos con diferencias o ambigüedad, referencias incompatibles, crédito o abonos TC excedentes, fondos sobredestinados y fuentes nuevas o previas incompatibles. También excluye aportes históricos con fondos sin destinar: reconstruirlos hoy los protegería contra la operación tradicional de destino y el abono manual solo acepta aplicaciones confirmadas. El informe preliminar puede haber contado esos casos como coincidentes; por esto no se presupone que exactamente dos de los ocho casos reales sean aptos.
 
-La comparación se repite durante la futura ventana bajo pausa para confirmar el mismo estado. Los scripts de exportación, plan offline y verificación anteriores quedan disponibles para ensayos ficticios. Con la decisión de no exportar producción no se utilizarán allí: antes de activar se debe preparar y probar una persistencia y verificación **dentro de PostgreSQL**, con cálculo bajo bloqueo, evidencias aprobadas, comparación exacta por cuota y reversión de la transacción ante cualquier discrepancia. Esta consulta es diagnóstico y no genera ni autoriza ese plan de escritura.
+Los casos pendientes sin historial explícito mantienen los aportes originales y las lecturas y RPC tradicionales. Si sus propios datos tienen referencias incompatibles, las RPC rechazan esas referencias, incluso sin reconstrucción; deben corregirse antes de la operación afectada. La protección distribuida continúa por participante/caso. Un participante sin fuentes históricas puede usar una recepción nueva si sus referencias son válidas; no existe un interruptor permanente de modo heredado por caso. Si se quiere impedir cualquier cambio voluntario de modo en todos los responsables de un caso pendiente, queda pendiente una regla específica por caso. Los casos aptos con fuentes generan una operación histórica por caso, cada aplicación de participante y cada cobertura TC contra su fuente original. Los casos sin movimientos no generan operaciones. Una reejecución con los mismos datos devuelve `ya_reconstruido`; si cambiaron las fuentes o aparecieron aplicaciones nuevas, devuelve pendiente de conciliación, sin volver a persistir. El script exige los permisos pausados y comprueba fuente íntegra, cobertura por cuota y montos por fuente antes del commit; cualquier fallo revierte todo el lote.
 
 ## 4. Ventana de publicación (solo cuando se autorice)
 
 1. Coordinar el cierre con Erick y los escritores privilegiados. Preparar el frontend exacto y conservar el ID del despliegue anterior. Mantener las operaciones vigentes hasta la ventana acordada.
 2. **Cerrar y verificar las escrituras antes de la conciliación definitiva**, mediante `recordatorios_cerrar_escrituras.sql` y `recordatorios_verificar_pausa.sql`. Registrar los permisos originales de Recordatorios, confirmar solicitudes en curso drenadas, pausar escritores privilegiados y registrar la hora UTC. Esta fase futura requiere autorización expresa. No generar respaldo.
-3. Repetir `recordatorios_conciliacion_lectura.sql` sobre el esquema legado congelado. Comparar con el resumen preliminar y evidencia aprobada. Si hay diferencias nuevas o pendientes sin resolver, detenerse y mantener la pausa hasta decisión de Erick.
+3. Repetir `recordatorios_conciliacion_lectura.sql` sobre el esquema legado congelado. Comparar con el resumen preliminar y evidencia aprobada. Si cambió la fotografía, revisar los resultados vigentes. Los casos pendientes pueden quedar intactos cuando conservan las operaciones heredadas; si presentan referencias incompatibles que impiden esas operaciones o historial previamente gestionado, requiere decisión de Erick antes de activar.
 4. Instalar los diez SQL en una sola transacción con `preparar_migracion_pausada.sh` y verificar nuevamente los permisos. Las concesiones intermedias no se hacen visibles a otros clientes. La pestaña antigua debe recibir SQLSTATE 42501/HTTP 403 al escribir directamente incluso después de reanudar RPC. Si falla la instalación, la transacción se revierte.
-5. Una vez disponible y probada la operación de persistencia interna de §3, confirmar la reconstrucción atómicamente bajo pausa y verificar dentro de la base que no cambió ninguna fuente original, que las aplicaciones coinciden cuota por cuota y que no se generaron recepciones nuevas. Cualquier discrepancia implica rollback de esa transacción. Sin este paso preparado y aprobado no avanzar.
+5. En el SQL Editor, ejecutar íntegro [recordatorios_persistencia_selectiva.sql](recordatorios_persistencia_selectiva.sql). No requiere `psql` ni archivos de datos. Esperar la fila `resumen` y las filas `caso`: `fuentes_originales_intactas=true`, `diferencias_casos_reconstruidos_centavos=0`, `casos=8` si no cambió el conjunto real, y los conteos de estados que determine el SQL. Un pendiente informa su motivo y no recibe filas históricas. Revisar el resultado antes del push. Si no cambió el estado, una segunda ejecución debe devolver cero aplicaciones/coberturas nuevas y los casos ya reconstruidos, sin repetir operaciones. Si aparece error, toda la transacción revierte y se conserva la pausa anterior.
 6. Promover el frontend exacto y comprobar sesión, lecturas de casos, saldos por persona e historial. Con aprobación de activación, ejecutar `recordatorios_reanudar_rpc.sql`, conservar revocaciones directas, verificar la caché PostgREST y registrar el corte. El formulario actualizado usa las RPC y las pestañas antiguas deben recargarse.
 
 ## 5. Si falla y verificación posterior
@@ -63,7 +63,31 @@ La comparación se repite durante la futura ventana bajo pausa para confirmar el
 - [ ] Revisar tamaño/egress y errores Supabase, Usage/Observability y despliegue Vercel; programar revisiones con Erick después de la primera activación.
 - [ ] **Prueba con un único abono real: aprobación individual de Erick antes de registrar.** Mostrar importe, responsable, caso/compra/cuota, origen del dinero y tarjeta si corresponde; anotar saldos anteriores, revisar propuesta, confirmar una sola vez y registrar ID/clave. Recargar y cotejar recepción, asignaciones, pendientes, cobertura TC y remanente. Si falla o la respuesta se pierde, consultar el historial de esa clave y repetir únicamente la misma confirmación; si queda discrepancia, pausar y preservar datos. Ningún movimiento ficticio de prueba en producción.
 
+### Orden para el SQL Editor
+
+En una ventana autorizada, ejecutar los siguientes archivos o salidas SQL completas, cada uno en una nueva consulta. Las dos primeras salidas se generan localmente, sin conectarse a la base:
+
+```bash
+bash supabase/release/preparar_migracion_pausada.sh --cierre > /tmp/recordatorios-cierre-editor.sql
+bash supabase/release/preparar_migracion_pausada.sh --editor > /tmp/recordatorios-migracion-editor.sql
+```
+
+1. `/tmp/recordatorios-cierre-editor.sql` (cierra y verifica permisos).
+2. `recordatorios_conciliacion_lectura.sql` (revisión definitiva de solo lectura).
+3. `/tmp/recordatorios-migracion-editor.sql` (diez SQL en una transacción, con pausa verificada).
+4. `recordatorios_persistencia_selectiva.sql` (reconstrucción selectiva y resultado).
+
+El push y la promoción se hacen después de revisar los resultados y el margen de recursos. Mantener la pausa hasta verificar el frontend; la reanudación usa `recordatorios_reanudar_rpc.sql`, sin la línea inicial de psql `\set ON_ERROR_STOP on` en el SQL Editor.
+
 ## 6. Ensayo local reproducible
+
+Para la persistencia selectiva, sin respaldo ni restauración:
+
+```bash
+bash supabase/release/test_persistencia_selectiva.sh
+```
+
+El ensayo crea un clúster local descartable, prepara seis casos ficticios (dos aptos y cuatro pendientes), fuerza un error en el segundo caso apto, comprueba rollback completo, reejecución sin duplicados, saldos por persona/caso/cuota, destino tradicional de fondos y vista previa distribuida que comienza por el saldo parcial. Usa las mismas variables de entorno PostgreSQL indicadas a continuación. Para el ensayo histórico anterior exclusivamente ficticio:
 
 ```bash
 bash supabase/release/rehearse_publication.sh
