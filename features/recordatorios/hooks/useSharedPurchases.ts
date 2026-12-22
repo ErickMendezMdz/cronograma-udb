@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { getSupabaseBrowserClient, getSupabaseConfigError } from "@/lib/supabaseClient";
 import { isSalonOnlyEmail } from "@/lib/moduleAccess";
@@ -39,7 +39,7 @@ import type {
   SharedCase,
 } from "@/features/recordatorios/types";
 
-export function useSharedPurchases() {
+export function useSharedPurchases(historyCaseId: string | null = null) {
   const router = useRouter();
   const supabase = useMemo(() => getSupabaseBrowserClient(), []);
   const configError = useMemo(() => getSupabaseConfigError(), []);
@@ -50,14 +50,19 @@ export function useSharedPurchases() {
   const [email, setEmail] = useState<string | null>(null);
   const [cards, setCards] = useState<CreditCard[]>([]);
   const [accounts, setAccounts] = useState<SavingsAccount[]>([]);
+  const [loadedCaseId, setLoadedCaseId] = useState<string | null>(null);
   const [cases, setCases] = useState<SharedCase[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const confirmingFinancialOperation = useRef(false);
+  const reloadGeneration = useRef(0);
 
   const reload = useCallback(async (ownerId = userId) => {
     if (!supabase || !ownerId) return;
+    const generation = ++reloadGeneration.current;
     setLoading(true);
     setError(null);
-    const result = await loadReminderData(supabase, ownerId);
+    const result = await loadReminderData(supabase, ownerId, true, historyCaseId);
+    if (generation !== reloadGeneration.current) return;
     setLoading(false);
     if (result.error || !result.data) {
       setError(`${result.error?.message ?? "No se pudieron cargar los datos"}. Ejecuta supabase/recordatorios_compras.sql en Supabase.`);
@@ -66,7 +71,8 @@ export function useSharedPurchases() {
     setCards(result.data.cards);
     setAccounts(result.data.accounts);
     setCases(result.data.cases);
-  }, [supabase, userId]);
+    setLoadedCaseId(historyCaseId);
+  }, [supabase, userId, historyCaseId]);
 
   useEffect(() => {
     async function start() {
@@ -147,25 +153,52 @@ export function useSharedPurchases() {
     return run(() => addPurchaseRecord(supabase, userId, sharedCase, input));
   }, [run, supabase, userId]);
 
+  const runFinancialOperation = useCallback(async (operation: () => Promise<{ error: { message: string } | null }>) => {
+    if (confirmingFinancialOperation.current) return false;
+    confirmingFinancialOperation.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await operation();
+      if (result.error) {
+        setError(`${result.error.message} Si se perdió la respuesta, reintentá con los mismos datos.`);
+        return false;
+      }
+      try {
+        await reload();
+      } catch {
+        setLoading(false);
+        setError("La operación se confirmó, pero no se pudieron actualizar los datos. Recargá la página.");
+      }
+      return true;
+    } catch {
+      setError("No se pudo confirmar la operación. Reintentá con los mismos datos.");
+      return false;
+    } finally {
+      confirmingFinancialOperation.current = false;
+      setSaving(false);
+    }
+  }, [reload]);
+
   const createPayment = useCallback(async (input: NewPaymentInput) => {
     if (!supabase || !userId) return false;
-    return run(() => createPaymentRecord(supabase, userId, input));
-  }, [run, supabase, userId]);
+    return runFinancialOperation(() => createPaymentRecord(supabase, userId, input));
+  }, [runFinancialOperation, supabase, userId]);
 
   const updatePayment = useCallback(async (paymentId: string, input: UpdatePaymentInput) => {
     if (!supabase || !userId) return false;
-    return run(() => updatePaymentRecord(supabase, userId, paymentId, input));
-  }, [run, supabase, userId]);
+    return runFinancialOperation(() => updatePaymentRecord(supabase, userId, paymentId, input));
+  }, [runFinancialOperation, supabase, userId]);
 
   const createAllocation = useCallback(async (input: NewAllocationInput) => {
     if (!supabase || !userId) return false;
-    return run(() => createAllocationRecord(supabase, userId, input));
-  }, [run, supabase, userId]);
+    return runFinancialOperation(() => createAllocationRecord(supabase, userId, input));
+  }, [runFinancialOperation, supabase, userId]);
 
   const updateAllocation = useCallback(async (allocationId: string, input: NewAllocationInput) => {
     if (!supabase || !userId) return false;
-    return run(() => updateAllocationRecord(supabase, userId, allocationId, input));
-  }, [run, supabase, userId]);
+    return runFinancialOperation(() => updateAllocationRecord(supabase, userId, allocationId, input));
+  }, [runFinancialOperation, supabase, userId]);
 
   const deleteCase = useCallback(async (caseId: string) => {
     if (!supabase || !userId) return false;
@@ -174,13 +207,13 @@ export function useSharedPurchases() {
 
   const deletePayment = useCallback(async (paymentId: string) => {
     if (!supabase || !userId) return false;
-    return run(() => deletePaymentRecord(supabase, userId, paymentId));
-  }, [run, supabase, userId]);
+    return runFinancialOperation(() => deletePaymentRecord(supabase, userId, paymentId));
+  }, [runFinancialOperation, supabase, userId]);
 
   const deleteAllocation = useCallback(async (allocationId: string) => {
     if (!supabase || !userId) return false;
-    return run(() => deleteAllocationRecord(supabase, userId, allocationId));
-  }, [run, supabase, userId]);
+    return runFinancialOperation(() => deleteAllocationRecord(supabase, userId, allocationId));
+  }, [runFinancialOperation, supabase, userId]);
 
   const deletePurchase = useCallback(async (purchaseId: string) => {
     if (!supabase || !userId) return false;
@@ -247,7 +280,7 @@ export function useSharedPurchases() {
   }, [router, supabase]);
 
   return {
-    checking, loading, saving, supabase, configError, email, cards, accounts,
+    checking, loading, saving, supabase, configError, email, userId, reload, loadedCaseId, cards, accounts,
     cases, error, setError, createCard, createAccount, updateCard, updateAccount,
     deleteCard, deleteAccount, createCase, addPurchase,
     createPayment, updatePayment, createAllocation, updateAllocation, deletePayment, deleteAllocation, deleteCase,

@@ -65,6 +65,16 @@ export type FundAllocation = {
   notes: string;
 };
 
+export type FinancialCoverage = {
+  case_id: string; purchase_id: string; participant_id: string; installment_number: number;
+  received_cents: number; historical_received_cents: number; card_cents: number; historical_card_cents: number;
+};
+export type ManagedBalance = {
+  case_id: string; participant_id: string; paid_cents: number; card_cents: number;
+  payment_card_cents: number; recovered_cents: number;
+};
+export type FinancialIssue = { case_id: string; participant_id: string; source_id: string; reason: string };
+
 export type SharedCase = {
   id: string;
   caseType: "shared" | "installment";
@@ -76,6 +86,9 @@ export type SharedCase = {
   purchases: SharedPurchase[];
   payments: SharedPayment[];
   allocations: FundAllocation[];
+  coverage?: FinancialCoverage[];
+  managed?: ManagedBalance[];
+  financialIssues?: FinancialIssue[];
 };
 
 export type ParticipantBalance = SharedParticipant & {
@@ -130,6 +143,20 @@ export type InstallmentRow = {
   total: number;
   dueDate: string;
   participantAmounts: Record<string, number>;
+};
+
+export type InstallmentCoverage = InstallmentRow & {
+  totalCents: number;
+  collectedCents: number;
+  paidToCardCents: number;
+  cardSharesCovered: boolean;
+  participantCoverage: Record<string, {
+    dueCents: number;
+    receivedCents: number;
+    pendingCents: number;
+    cardPaidCents: number;
+    pendingToCardCents: number;
+  }>;
 };
 
 export type NewAllocationInput = {

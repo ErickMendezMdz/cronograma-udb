@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:recordatorios": "node features/recordatorios/tests/financial-baseline.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.93.3",

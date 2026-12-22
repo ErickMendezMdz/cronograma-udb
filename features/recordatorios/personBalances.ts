@@ -1,5 +1,5 @@
-import type { SharedCase, SharedParticipant } from "@/features/recordatorios/types";
-import { getInstallments, getParticipantBalances, localDateValue } from "@/features/recordatorios/utils";
+import type { InstallmentCoverage, SharedCase, SharedParticipant } from "@/features/recordatorios/types";
+import { getInstallmentCoverage, getParticipantBalances, localDateValue } from "@/features/recordatorios/utils";
 
 export type PersonCaseBalance = {
   caseId: string;
@@ -25,28 +25,17 @@ function cents(amount: number) {
   return Math.round(amount * 100);
 }
 
-function currentPendingCents(sharedCase: SharedCase, participant: SharedParticipant, paid: number, today: string) {
-  const obligations = sharedCase.caseType === "shared"
-    ? [...sharedCase.purchases]
-      .sort((a, b) => a.purchaseDate.localeCompare(b.purchaseDate))
-      .map((purchase) => ({
-        amount: Math.ceil(cents(purchase.amount) / sharedCase.participants.length),
-        dueDate: purchase.purchaseDate,
-      }))
-    : getInstallments(sharedCase).map((installment) => ({
-      amount: cents(installment.participantAmounts[participant.id] ?? 0),
-      dueDate: installment.dueDate,
-    }));
+function currentPendingCents(sharedCase: SharedCase, participant: SharedParticipant, today: string, installmentCoverage: InstallmentCoverage[]) {
+  if (sharedCase.caseType === "installment") {
+    return installmentCoverage.reduce((sum, installment) => (
+      sum + (installment.dueDate.slice(0, 7) <= today.slice(0, 7)
+        ? installment.participantCoverage[participant.id].pendingCents
+        : 0)
+    ), 0);
+  }
 
-  let remainingPaid = cents(paid);
-  return obligations.reduce((sum, obligation) => {
-    const applied = Math.min(remainingPaid, obligation.amount);
-    remainingPaid -= applied;
-    const isCurrent = sharedCase.caseType === "installment"
-      ? obligation.dueDate.slice(0, 7) <= today.slice(0, 7)
-      : obligation.dueDate <= today;
-    return sum + (isCurrent ? obligation.amount - applied : 0);
-  }, 0);
+  return getInstallmentCoverage(sharedCase).reduce((sum, row) =>
+    sum + (row.dueDate <= today ? row.participantCoverage[participant.id].pendingCents : 0), 0);
 }
 
 export function getPersonBalances(cases: SharedCase[], today = localDateValue()): PersonBalance[] {
@@ -54,6 +43,7 @@ export function getPersonBalances(cases: SharedCase[], today = localDateValue())
 
   for (const sharedCase of cases) {
     if (sharedCase.status !== "active") continue;
+    const installmentCoverage = sharedCase.caseType === "installment" ? getInstallmentCoverage(sharedCase) : [];
 
     for (const balance of getParticipantBalances(sharedCase)) {
       const name = balance.name.trim().replace(/\s+/g, " ");
@@ -61,7 +51,7 @@ export function getPersonBalances(cases: SharedCase[], today = localDateValue())
       const person = people.get(key) ?? {
         key, name, assigned: 0, paid: 0, pending: 0, currentPending: 0, cases: [],
       };
-      const currentPending = Math.min(cents(balance.pending), currentPendingCents(sharedCase, balance, balance.paid, today)) / 100;
+      const currentPending = Math.min(cents(balance.pending), currentPendingCents(sharedCase, balance, today, installmentCoverage)) / 100;
       person.assigned += cents(balance.assigned);
       person.paid += cents(balance.paid);
       person.pending += cents(balance.pending);

@@ -64,6 +64,11 @@ export function SharedCaseDetail(props: Props) {
         const cardId = item.cardId ?? "missing";
         byCard.set(cardId, (byCard.get(cardId) ?? 0) + item.amount);
       }
+      for (const row of sharedCase.coverage ?? []) {
+        if (row.participant_id !== person.id) continue;
+        const cardId = sharedCase.purchases.find((purchase) => purchase.id === row.purchase_id)?.cardId ?? "missing";
+        byCard.set(cardId, (byCard.get(cardId) ?? 0) + (Number(row.card_cents) - Number(row.historical_card_cents)) / 100);
+      }
       return [person.id, [...byCard].map(([cardId, amount]) => ({
         cardId,
         cardName: cards.find((card) => card.id === cardId)?.name ?? "Tarjeta eliminada",
@@ -375,7 +380,7 @@ export function SharedCaseDetail(props: Props) {
               return (
                 <article key={item.id} className="rounded-xl bg-slate-950/60 p-3">
                   <div className="flex justify-between gap-3"><div><p className="text-sm text-slate-200">{destination ?? "Destino eliminado"}</p><p className="mt-1 text-xs text-slate-500">{formatDate(item.allocatedAt)} · abono de {sourcePerson?.name ?? "persona eliminada"}{item.notes ? ` · ${item.notes}` : ""}</p></div><p className="font-semibold text-slate-100">{formatMoney(item.amount)}</p></div>
-                  <Button variant="danger" className="mt-3 px-3 py-1.5" disabled={saving} onClick={() => deleteAllocation(item.id)}>Eliminar destino</Button>
+                  {sourcePayment?.route === "direct_card" && item.destinationType === "card" && item.notes === "Pago directo a la tarjeta" ? <p className="mt-2 text-xs text-blue-300">Se corrige desde el aporte directo.</p> : <Button variant="danger" className="mt-3 px-3 py-1.5" disabled={saving} onClick={() => deleteAllocation(item.id)}>Eliminar destino</Button>}
                 </article>
               );
             }) : <p className="text-sm text-slate-500">Todavía no has destinado aportes.</p>}

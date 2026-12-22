@@ -1,5 +1,6 @@
 import type {
   CreditCard,
+  InstallmentCoverage,
   InstallmentRow,
   ParticipantBalance,
   SharedCase,
@@ -104,8 +105,91 @@ export function getInstallments(sharedCase: SharedCase): InstallmentRow[] {
   }).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
+export function getInstallmentCoverage(sharedCase: SharedCase): InstallmentCoverage[] {
+  const received = new Map(sharedCase.participants.map((participant) => [participant.id, 0]));
+  const paymentParticipants = new Map(sharedCase.payments.map((payment) => [payment.id, payment.participantId]));
+  const cardPaid = new Map<string, Map<string, number>>();
+
+  for (const payment of sharedCase.payments) {
+    const previous = received.get(payment.participantId) ?? 0;
+    received.set(payment.participantId, previous + Math.round(payment.amount * 100));
+  }
+
+  for (const allocation of sharedCase.allocations) {
+    const participantId = paymentParticipants.get(allocation.paymentId);
+    if (allocation.destinationType !== "card" || !allocation.cardId || !participantId) continue;
+    const cardBalance = cardPaid.get(allocation.cardId) ?? new Map<string, number>();
+    const previous = cardBalance.get(participantId) ?? 0;
+    cardBalance.set(participantId, previous + Math.round(allocation.amount * 100));
+    cardPaid.set(allocation.cardId, cardBalance);
+  }
+
+  const explicit = new Map((sharedCase.coverage ?? []).map((item) => [
+    `${item.purchase_id}/${item.participant_id}/${item.installment_number}`, item
+  ]));
+  for (const item of sharedCase.coverage ?? []) {
+    received.set(item.participant_id, Math.max(0, (received.get(item.participant_id) ?? 0) - Number(item.historical_received_cents)));
+    const card = sharedCase.purchases.find((purchase) => purchase.id === item.purchase_id)?.cardId;
+    const balance = card ? cardPaid.get(card) : undefined;
+    if (balance) balance.set(item.participant_id, Math.max(0, (balance.get(item.participant_id) ?? 0) - Number(item.historical_card_cents)));
+  }
+  // getInstallments conserva el orden de entrada para vencimientos iguales.
+  const rows = sharedCase.caseType === "shared" ? sharedCase.purchases.map((purchase) => ({
+    purchaseId: purchase.id, purchaseDescription: purchase.description, cardId: purchase.cardId,
+    number: 1, total: purchase.amount, dueDate: purchase.purchaseDate,
+    participantAmounts: Object.fromEntries(splitAmount(purchase.amount, sharedCase.participants).map((share) => [share.participantId, share.amount])),
+  })).sort((a,b) => a.dueDate.localeCompare(b.dueDate)) : getInstallments(sharedCase);
+  return rows.map((row) => {
+    const totalCents = Math.round(row.total * 100);
+    const participantCoverage: InstallmentCoverage["participantCoverage"] = {};
+    const cardBalance = cardPaid.get(row.cardId ?? "");
+    let collectedCents = 0;
+    let appliedToCardCents = 0;
+    let cardSharesCovered = true;
+
+    for (const participant of sharedCase.participants) {
+      const dueCents = Math.round((row.participantAmounts[participant.id] ?? 0) * 100);
+      const available = received.get(participant.id) ?? 0;
+      const stored = explicit.get(`${row.purchaseId}/${participant.id}/${row.number}`);
+      const explicitReceived = Number(stored?.received_cents ?? 0);
+      const legacyReceived = Math.min(available, Math.max(0, dueCents - explicitReceived));
+      const receivedCents = Math.min(dueCents, explicitReceived + legacyReceived);
+      received.set(participant.id, available - legacyReceived);
+
+      const availableToCard = cardBalance?.get(participant.id) ?? 0;
+      const explicitCard = Number(stored?.card_cents ?? 0);
+      const legacyCard = Math.min(availableToCard, Math.max(0, dueCents - explicitCard));
+      const cardPaidCents = Math.min(dueCents, explicitCard + legacyCard);
+      cardBalance?.set(participant.id, availableToCard - legacyCard);
+
+      const pendingToCardCents = dueCents - cardPaidCents;
+      participantCoverage[participant.id] = {
+        dueCents,
+        receivedCents,
+        pendingCents: dueCents - receivedCents,
+        cardPaidCents,
+        pendingToCardCents,
+      };
+      collectedCents += receivedCents;
+      appliedToCardCents += cardPaidCents;
+      if (pendingToCardCents > 0) cardSharesCovered = false;
+    }
+
+    return {
+      ...row,
+      totalCents,
+      collectedCents,
+      // El calendario limita A TC al total nominal; las partes conservan su cobertura real.
+      paidToCardCents: Math.min(appliedToCardCents, totalCents),
+      cardSharesCovered,
+      participantCoverage,
+    };
+  });
+}
+
 export function getParticipantBalances(sharedCase: SharedCase): ParticipantBalance[] {
   const today = localDateValue();
+  const installmentCoverage = getInstallmentCoverage(sharedCase);
 
   return [...sharedCase.participants]
     .sort((a, b) => Number(a.isOwner) - Number(b.isOwner))
@@ -117,28 +201,19 @@ export function getParticipantBalances(sharedCase: SharedCase): ParticipantBalan
     ), 0);
     const paid = sharedCase.payments
       .filter((payment) => payment.participantId === participant.id)
-      .reduce((sum, payment) => sum + payment.amount, 0);
+      .reduce((sum, payment) => sum + payment.amount, 0) + (sharedCase.managed ?? []).filter((item) => item.participant_id === participant.id).reduce((sum, item) => sum + Number(item.paid_cents) / 100, 0);
     const pending = Math.max(0, assigned - paid);
-    let paymentRemaining = paid;
     if (sharedCase.caseType === "shared") {
-      const pendingPurchases = [...sharedCase.purchases].sort((a, b) => a.purchaseDate.localeCompare(b.purchaseDate)).filter((purchase) => {
-        const share = Math.ceil(Math.round(purchase.amount * 100) / sharedCase.participants.length) / 100;
-        const applied = Math.min(paymentRemaining, share);
-        paymentRemaining -= applied;
-        return share - applied > 0.005;
-      });
+      const pendingPurchases = sharedCase.purchases.filter((purchase) =>
+        (installmentCoverage.find((row) => row.purchaseId === purchase.id)?.participantCoverage[participant.id].pendingCents ?? 0) > 0);
       const opportunities = pendingPurchases.flatMap((purchase) => [purchase.firstOpportunity, purchase.secondOpportunity]).filter(Boolean).sort();
       const future = [...new Set(opportunities.filter((date) => date >= today))];
       const overdue = pendingPurchases.some((purchase) => purchase.secondOpportunity < today);
       return { ...participant, assigned, paid, pending, status: pending <= 0.005 ? "paid" : overdue ? "overdue" : paid > 0 ? "partial" : "pending", firstOpportunity: future[0] ?? pendingPurchases[0]?.secondOpportunity ?? null, secondOpportunity: future[1] ?? null };
     }
-    const pendingInstallments = getInstallments(sharedCase)
-      .filter((installment) => {
-        const share = installment.participantAmounts[participant.id] ?? 0;
-        const applied = Math.min(paymentRemaining, share);
-        paymentRemaining -= applied;
-        return share - applied > 0.005;
-      });
+    const pendingInstallments = installmentCoverage.filter((installment) =>
+      installment.participantCoverage[participant.id].pendingCents > 0
+    );
     const opportunities = pendingInstallments.map((item) => item.dueDate);
     const futureOpportunities = [...new Set(opportunities.filter((date) => date >= today))];
     const hasOverdueAmount = pendingInstallments.some((item) => item.dueDate < today);
@@ -171,13 +246,14 @@ export function caseTotals(sharedCase: SharedCase) {
     (sum, balance) => sum + balance.paid,
     0
   );
+  const managed = sharedCase.managed ?? [];
   const allocated = sharedCase.allocations.reduce(
     (sum, allocation) => sum + allocation.amount,
     0
-  );
+  ) + managed.reduce((sum,item) => sum + (Number(item.payment_card_cents) + Number(item.recovered_cents)) / 100, 0);
   const cardPaid = sharedCase.allocations
     .filter((allocation) => allocation.destinationType === "card")
-    .reduce((sum, allocation) => sum + allocation.amount, 0);
+    .reduce((sum, allocation) => sum + allocation.amount, 0) + managed.reduce((sum,item) => sum + Number(item.card_cents) / 100, 0);
   const assignedTotal = balances.reduce(
     (sum, balance) => sum + balance.assigned,
     0
@@ -191,7 +267,7 @@ export function caseTotals(sharedCase: SharedCase) {
     roundingAdjustment: Math.max(0, assignedTotal - purchaseTotal),
     collectable,
     received,
-    pending: Math.max(0, collectable - received),
+    pending: balances.reduce((sum, balance) => sum + Math.round(balance.pending * 100), 0) / 100,
     cardPaid,
     unallocated: Math.max(0, received - allocated),
   };

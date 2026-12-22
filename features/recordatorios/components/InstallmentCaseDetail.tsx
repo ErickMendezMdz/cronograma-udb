@@ -2,8 +2,8 @@
 
 import { useMemo, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/Button";
-import type { CreditCard, InstallmentRow, NewAllocationInput, NewPaymentInput, NewPurchaseInput, SavingsAccount, SharedCase } from "@/features/recordatorios/types";
-import { caseTotals, formatDate, formatMoney, getInstallments, getParticipantBalances, localDateValue, nextPayOpportunities } from "@/features/recordatorios/utils";
+import type { CreditCard, InstallmentCoverage, NewAllocationInput, NewPaymentInput, NewPurchaseInput, SavingsAccount, SharedCase } from "@/features/recordatorios/types";
+import { caseTotals, formatDate, formatMoney, getInstallmentCoverage, getParticipantBalances, localDateValue, nextPayOpportunities } from "@/features/recordatorios/utils";
 
 type Props = {
   sharedCase: SharedCase; cards: CreditCard[]; accounts: SavingsAccount[]; saving: boolean;
@@ -23,17 +23,23 @@ type Props = {
 const inputClass = "mt-2 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-base text-slate-100 outline-none focus:border-emerald-400 sm:text-sm";
 type PaymentForm = { participantId: string; amount: string; paidAt: string; method: string; route: "account" | "direct_card"; accountId: string; cardId: string; notes: string };
 const emptyPayment = (today: string): PaymentForm => ({ participantId: "", amount: "", paidAt: today, method: "Transferencia", route: "account", accountId: "", cardId: "", notes: "" });
-type InstallmentProgress = InstallmentRow & { collected: number; collectedByParticipant: Record<string, number>; paidToCard: number; cardSharesCovered: boolean };
-
-const toCents = (amount: number) => Math.round(amount * 100);
-
-function MonthlySummary({ rows, cards }: { rows: Array<InstallmentRow & { collected: number; paidToCard: number }>; cards: CreditCard[] }) {
-  const grouped = new Map<string, { month: string; cardId: string | null; total: number; collected: number; paid: number }>();
-  rows.forEach((row) => { const key = `${row.dueDate.slice(0, 7)}-${row.cardId ?? "none"}`; const value = grouped.get(key) ?? { month: `${row.dueDate.slice(0, 7)}-01`, cardId: row.cardId, total: 0, collected: 0, paid: 0 }; value.total += row.total; value.collected += row.collected; value.paid += row.paidToCard; grouped.set(key, value); });
-  return <div className="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">{[...grouped.values()].sort((a, b) => a.month.localeCompare(b.month)).map((item) => <article key={`${item.month}-${item.cardId}`} className="rounded-xl bg-slate-950/60 p-3"><p className="text-xs text-slate-500">{formatDate(item.month)} · {cards.find((card) => card.id === item.cardId)?.name ?? "Sin tarjeta"}</p><p className="mt-1 text-lg font-semibold text-slate-100">Cuota combinada {formatMoney(item.total)}</p><p className="mt-1 text-xs text-slate-400">Recibido {formatMoney(item.collected)} · A TC {formatMoney(item.paid)}</p></article>)}</div>;
+function MonthlySummary({ rows, cards }: { rows: InstallmentCoverage[]; cards: CreditCard[] }) {
+  const grouped = new Map<string, { month: string; cardId: string | null; totalCents: number; collectedCents: number; paidToCardCents: number }>();
+  for (const row of rows) {
+    const key = `${row.dueDate.slice(0, 7)}-${row.cardId ?? "none"}`;
+    const value = grouped.get(key) ?? {
+      month: `${row.dueDate.slice(0, 7)}-01`, cardId: row.cardId,
+      totalCents: 0, collectedCents: 0, paidToCardCents: 0,
+    };
+    value.totalCents += row.totalCents;
+    value.collectedCents += row.collectedCents;
+    value.paidToCardCents += row.paidToCardCents;
+    grouped.set(key, value);
+  }
+  return <div className="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">{[...grouped.values()].sort((a, b) => a.month.localeCompare(b.month)).map((item) => <article key={`${item.month}-${item.cardId}`} className="rounded-xl bg-slate-950/60 p-3"><p className="text-xs text-slate-500">{formatDate(item.month)} · {cards.find((card) => card.id === item.cardId)?.name ?? "Sin tarjeta"}</p><p className="mt-1 text-lg font-semibold text-slate-100">Cuota combinada {formatMoney(item.totalCents / 100)}</p><p className="mt-1 text-xs text-slate-400">Recibido {formatMoney(item.collectedCents / 100)} · A TC {formatMoney(item.paidToCardCents / 100)}</p></article>)}</div>;
 }
 
-function InstallmentCalendar({ rows, sharedCase }: { rows: InstallmentProgress[]; sharedCase: SharedCase }) {
+function InstallmentCalendar({ rows, sharedCase }: { rows: InstallmentCoverage[]; sharedCase: SharedCase }) {
   return (
     <div className="mt-4 overflow-x-auto">
       <table className="w-full min-w-[820px] text-left text-sm">
@@ -51,7 +57,7 @@ function InstallmentCalendar({ rows, sharedCase }: { rows: InstallmentProgress[]
         <tbody>
           {rows.map((row) => {
             const pending = sharedCase.participants.filter((person) =>
-              toCents(row.participantAmounts[person.id] ?? 0) > toCents(row.collectedByParticipant[person.id] ?? 0)
+              row.participantCoverage[person.id].pendingCents > 0
             );
             return (
               <tr key={`${row.purchaseId}-${row.number}`} className="border-t border-slate-800">
@@ -59,21 +65,18 @@ function InstallmentCalendar({ rows, sharedCase }: { rows: InstallmentProgress[]
                 <td className="p-2 text-slate-300">{row.purchaseDescription}</td>
                 <td className="p-2">{row.number}/{sharedCase.purchases.find((purchase) => purchase.id === row.purchaseId)?.installmentCount}</td>
                 {sharedCase.participants.map((person) => {
-                  const due = row.participantAmounts[person.id] ?? 0;
-                  const paid = row.collectedByParticipant[person.id] ?? 0;
-                  const dueCents = toCents(due);
-                  const paidCents = toCents(paid);
+                  const { dueCents, receivedCents, pendingCents } = row.participantCoverage[person.id];
                   return (
                     <td key={person.id} className="p-2">
                       {dueCents === 0 ? <span className="text-slate-500">—</span> :
-                        paidCents >= dueCents ? <span className="font-medium text-emerald-300">Pagó {formatMoney(due)}</span> :
-                          paidCents === 0 ? <span className="font-medium text-amber-200">Pendiente {formatMoney(due)}</span> :
-                            <span className="font-medium text-amber-200">Abonó {formatMoney(paid)} · falta {formatMoney((dueCents - paidCents) / 100)}</span>}
+                        pendingCents === 0 ? <span className="font-medium text-emerald-300">Pagó {formatMoney(dueCents / 100)}</span> :
+                          receivedCents === 0 ? <span className="font-medium text-amber-200">Pendiente {formatMoney(dueCents / 100)}</span> :
+                            <span className="font-medium text-amber-200">Abonó {formatMoney(receivedCents / 100)} · falta {formatMoney(pendingCents / 100)}</span>}
                     </td>
                   );
                 })}
-                <td className={`p-2 ${pending.length === 0 ? "text-emerald-300" : "text-amber-200"}`}>{formatMoney(row.collected)}</td>
-                <td className={`p-2 ${row.cardSharesCovered ? "text-emerald-300" : "text-amber-200"}`}>{formatMoney(row.paidToCard)}</td>
+                <td className={`p-2 ${pending.length === 0 ? "text-emerald-300" : "text-amber-200"}`}>{formatMoney(row.collectedCents / 100)}</td>
+                <td className={`p-2 ${row.cardSharesCovered ? "text-emerald-300" : "text-amber-200"}`}>{formatMoney(row.paidToCardCents / 100)}</td>
                 <td className={`p-2 font-medium ${pending.length === 0 ? "text-emerald-300" : "text-amber-200"}`}>{pending.length === 0 ? "Completo" : `Falta: ${pending.map((person) => person.name).join(", ")}`}</td>
               </tr>
             );
@@ -89,40 +92,7 @@ export function InstallmentCaseDetail(props: Props) {
   const today = localDateValue();
   const balances = useMemo(() => getParticipantBalances(sharedCase), [sharedCase]);
   const totals = useMemo(() => caseTotals(sharedCase), [sharedCase]);
-  const installments = useMemo(() => getInstallments(sharedCase), [sharedCase]);
-  const installmentProgress = useMemo(() => {
-    const received = Object.fromEntries(sharedCase.participants.map((person) => [person.id, sharedCase.payments.filter((item) => item.participantId === person.id).reduce((sum, item) => sum + item.amount, 0)]));
-    const paymentParticipants = new Map(sharedCase.payments.map((payment) => [payment.id, payment.participantId]));
-    const cardPaid: Record<string, Record<string, number>> = {};
-    sharedCase.allocations.forEach((item) => {
-      const participantId = paymentParticipants.get(item.paymentId);
-      if (item.destinationType !== "card" || !item.cardId || !participantId) return;
-      cardPaid[item.cardId] ??= {};
-      cardPaid[item.cardId][participantId] = (cardPaid[item.cardId][participantId] ?? 0) + toCents(item.amount);
-    });
-    return installments.map((row) => {
-      const collectedByParticipant: Record<string, number> = {};
-      const collected = sharedCase.participants.reduce((sum, person) => {
-        const due = row.participantAmounts[person.id] ?? 0;
-        const applied = Math.min(received[person.id] ?? 0, due);
-        received[person.id] = Math.max(0, (received[person.id] ?? 0) - applied);
-        collectedByParticipant[person.id] = applied;
-        return sum + applied;
-      }, 0);
-      const cardBalance = cardPaid[row.cardId ?? ""];
-      let cardSharesCovered = true;
-      const appliedToCard = sharedCase.participants.reduce((sum, person) => {
-        const available = cardBalance?.[person.id] ?? 0;
-        const due = toCents(row.participantAmounts[person.id] ?? 0);
-        const applied = Math.min(available, due);
-        if (applied < due) cardSharesCovered = false;
-        if (cardBalance) cardBalance[person.id] = available - applied;
-        return sum + applied;
-      }, 0);
-      const paidToCard = Math.min(appliedToCard, toCents(row.total)) / 100;
-      return { ...row, collected, collectedByParticipant, paidToCard, cardSharesCovered };
-    });
-  }, [installments, sharedCase.allocations, sharedCase.participants, sharedCase.payments]);
+  const installmentProgress = useMemo(() => getInstallmentCoverage(sharedCase), [sharedCase]);
   const [panel, setPanel] = useState<"none" | "purchase" | "payment" | "allocation">("none");
   const [shareMode, setShareMode] = useState(false);
   const [caseEdit, setCaseEdit] = useState(false);
@@ -182,7 +152,7 @@ export function InstallmentCaseDetail(props: Props) {
 
     {panel === "payment" ? <form onSubmit={savePayment} className="mt-4 rounded-2xl border border-blue-500/30 bg-slate-900 p-4"><h2 className="font-semibold text-slate-100">{editingPayment ? "Editar aporte" : "Registrar aporte"}</h2><div className="mt-3 grid gap-3 md:grid-cols-3"><label><span className="text-sm text-slate-400">Persona</span><select className={inputClass} value={payment.participantId} onChange={(e) => { const balance = balances.find((item) => item.id === e.target.value); setPayment({ ...payment, participantId: e.target.value, amount: balance?.pending.toFixed(2) ?? "" }); }} required><option value="">Seleccionar</option>{balances.map((item) => <option key={item.id} value={item.id}>{item.name} · debe {formatMoney(item.pending)}</option>)}</select></label><label><span className="text-sm text-slate-400">Monto</span><input className={inputClass} type="number" min="0.01" step="0.01" value={payment.amount} onChange={(e) => setPayment({ ...payment, amount: e.target.value })} required /></label><label><span className="text-sm text-slate-400">Fecha</span><input className={inputClass} type="date" value={payment.paidAt} onChange={(e) => setPayment({ ...payment, paidAt: e.target.value })} /></label><label><span className="text-sm text-slate-400">Ruta</span><select className={inputClass} value={payment.route} onChange={(e) => setPayment({ ...payment, route: e.target.value as "account" | "direct_card" })}><option value="account">Depositó a mi cuenta</option><option value="direct_card">Pagó directamente a mi TC</option></select></label>{payment.route === "account" ? <label><span className="text-sm text-slate-400">Cuenta receptora</span><select className={inputClass} value={payment.accountId} onChange={(e) => setPayment({ ...payment, accountId: e.target.value })} required><option value="">Seleccionar</option>{accounts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label> : <label><span className="text-sm text-slate-400">Tarjeta pagada</span><select className={inputClass} value={payment.cardId} onChange={(e) => setPayment({ ...payment, cardId: e.target.value })} required><option value="">Seleccionar</option>{cards.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}<label><span className="text-sm text-slate-400">Medio</span><input className={inputClass} value={payment.method} onChange={(e) => setPayment({ ...payment, method: e.target.value })} /></label><label className="md:col-span-2"><span className="text-sm text-slate-400">Nota o referencia</span><input className={inputClass} value={payment.notes} onChange={(e) => setPayment({ ...payment, notes: e.target.value })} /></label></div><div className="mt-4 flex gap-2"><Button type="submit" disabled={saving}>Guardar aporte</Button><Button variant="secondary" onClick={() => setPanel("none")}>Cancelar</Button></div></form> : null}
 
-    {panel === "allocation" ? <form onSubmit={saveAllocation} className="mt-4 rounded-2xl border border-amber-500/30 bg-slate-900 p-4"><h2 className="font-semibold text-slate-100">Abonar dinero recibido a la tarjeta</h2><div className="mt-3 grid gap-3 md:grid-cols-3"><label><span className="text-sm text-slate-400">Aporte recibido</span><select className={inputClass} value={allocation.paymentId} onChange={(e) => { const source = sharedCase.payments.find((item) => item.id === e.target.value); const used = sharedCase.allocations.filter((item) => item.paymentId === e.target.value).reduce((sum, item) => sum + item.amount, 0); setAllocation({ ...allocation, paymentId: e.target.value, amount: source ? Math.max(0, source.amount - used).toFixed(2) : "" }); }} required><option value="">Seleccionar</option>{sharedCase.payments.filter((item) => item.route === "account").map((item) => <option key={item.id} value={item.id}>{balances.find((person) => person.id === item.participantId)?.name} · {formatMoney(item.amount)}</option>)}</select></label><label><span className="text-sm text-slate-400">Monto</span><input className={inputClass} type="number" min="0.01" step="0.01" value={allocation.amount} onChange={(e) => setAllocation({ ...allocation, amount: e.target.value })} /></label><label><span className="text-sm text-slate-400">Tarjeta</span><select className={inputClass} value={allocation.cardId} onChange={(e) => setAllocation({ ...allocation, cardId: e.target.value })} required><option value="">Seleccionar</option>{cards.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label><span className="text-sm text-slate-400">Fecha</span><input className={inputClass} type="date" value={allocation.allocatedAt} onChange={(e) => setAllocation({ ...allocation, allocatedAt: e.target.value })} /></label><label className="md:col-span-2"><span className="text-sm text-slate-400">Nota</span><input className={inputClass} value={allocation.notes} onChange={(e) => setAllocation({ ...allocation, notes: e.target.value })} /></label></div><Button type="submit" className="mt-4" disabled={saving}>Registrar abono a TC</Button></form> : null}
+    {panel === "allocation" ? <form onSubmit={saveAllocation} className="mt-4 rounded-2xl border border-amber-500/30 bg-slate-900 p-4"><h2 className="font-semibold text-slate-100">Abonar dinero recibido a la tarjeta</h2><div className="mt-3 grid gap-3 md:grid-cols-3"><label><span className="text-sm text-slate-400">Aporte recibido</span><select className={inputClass} value={allocation.paymentId} disabled={editingAllocation !== null} onChange={(e) => { const source = sharedCase.payments.find((item) => item.id === e.target.value); const used = sharedCase.allocations.filter((item) => item.paymentId === e.target.value).reduce((sum, item) => sum + item.amount, 0); setAllocation({ ...allocation, paymentId: e.target.value, amount: source ? Math.max(0, source.amount - used).toFixed(2) : "" }); }} required><option value="">Seleccionar</option>{sharedCase.payments.filter((item) => item.route === "account" || (editingAllocation && item.id === allocation.paymentId)).map((item) => <option key={item.id} value={item.id}>{balances.find((person) => person.id === item.participantId)?.name} · {formatMoney(item.amount)}</option>)}</select></label><label><span className="text-sm text-slate-400">Monto</span><input className={inputClass} type="number" min="0.01" step="0.01" value={allocation.amount} onChange={(e) => setAllocation({ ...allocation, amount: e.target.value })} /></label><label><span className="text-sm text-slate-400">Tarjeta</span><select className={inputClass} value={allocation.cardId} onChange={(e) => setAllocation({ ...allocation, cardId: e.target.value })} required><option value="">Seleccionar</option>{cards.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label><span className="text-sm text-slate-400">Fecha</span><input className={inputClass} type="date" value={allocation.allocatedAt} onChange={(e) => setAllocation({ ...allocation, allocatedAt: e.target.value })} /></label><label className="md:col-span-2"><span className="text-sm text-slate-400">Nota</span><input className={inputClass} value={allocation.notes} onChange={(e) => setAllocation({ ...allocation, notes: e.target.value })} /></label></div><Button type="submit" className="mt-4" disabled={saving}>Registrar abono a TC</Button></form> : null}
 
     <section className="mt-6 overflow-hidden rounded-2xl border border-slate-700 bg-slate-900/70"><div className="border-b border-slate-700 p-4"><h2 className="font-semibold text-slate-100">Responsables y saldos</h2></div>{balances.map((item) => <article key={item.id} className="grid gap-3 border-b border-slate-800 p-4 md:grid-cols-[1fr_repeat(3,120px)] md:items-center"><div>{editingPerson === item.id ? <div className="flex gap-2"><input className="rounded-xl bg-slate-950 px-3 py-2" value={personName} onChange={(e) => setPersonName(e.target.value)} /><Button onClick={async () => { if (await props.onUpdateParticipantName(item.id, personName)) setEditingPerson(null); }}>Guardar</Button></div> : <><p className="font-semibold text-slate-100">{item.name}</p><div className="mt-2 flex gap-2"><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => { setEditingPerson(item.id); setPersonName(item.name); }}>Editar</Button>{sharedCase.participants.length > 1 ? <Button variant="danger" className="px-2 py-1 text-xs" onClick={() => window.confirm("¿Eliminar a esta persona y sus aportes? Revisa después la distribución de cada compra.") && props.onDeleteParticipant(item.id)}>Eliminar</Button> : null}</div></>}</div><div><p className="text-xs text-slate-500">Asignado</p>{formatMoney(item.assigned)}</div><div><p className="text-xs text-slate-500">Recibido</p>{formatMoney(item.paid)}</div><div><p className="text-xs text-slate-500">Pendiente</p><span className="text-amber-200">{formatMoney(item.pending)}</span></div></article>)}</section>
 
