@@ -25,12 +25,38 @@ export type SalonDotPreview = {
   pending_expenses_after?: number;
 };
 export type SalonDotResult = {
-  status: "registered" | "review_required";
+  status: "registered" | "review_required" | "modified" | "deleted";
   movement_id?: string;
   operation_id?: string;
   summary?: SalonDotPreview;
   preview?: SalonDotPreview;
+  current_movement?: SalonDotRequest | null;
+  state_reason?: "scope_changed" | null;
 };
+// Un cobro requiere confirmar también los datos del ingreso consultado, incluido su importe.
+export function parseCompactSalonDotRequest(text: string) {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { throw new Error("Ingresá un objeto JSON válido."); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Ingresá un único movimiento.");
+  const { confirmed_target: target, ...raw } = value as Record<string, unknown>;
+  const request = parseSalonDotRequest(JSON.stringify(raw));
+  if (target !== undefined && request.kind !== "collect") throw new Error("confirmed_target solo corresponde a un cobro.");
+  const confirmedTarget = target === undefined ? undefined : parseSalonDotRequest(JSON.stringify(target));
+  return { request, confirmedTarget };
+}
+
+export function matchesConfirmedSalonTarget(preview: SalonDotPreview, confirmedTarget?: SalonDotRequest) {
+  if (preview.request.kind !== "collect") return true;
+  if (!confirmedTarget || !preview.target) return false;
+  const keys = ["id", "date", "concept", "category", "contact", "amount", "method"];
+  return Object.keys(confirmedTarget).length === keys.length &&
+    keys.every(key => Object.hasOwn(confirmedTarget, key) && confirmedTarget[key] === preview.target?.[key]);
+}
+export function sameSalonDotRequest(first: SalonDotRequest, second: SalonDotRequest) {
+  return Object.keys(first).length === Object.keys(second).length &&
+    Object.entries(first).every(([key, value]) => Object.hasOwn(second, key) && second[key] === value);
+}
+
 export type SalonDotLookup = {
   pending_expenses: number;
   pending_income: { id: string; transaction_date: string; concept: string; contact: string; amount: number; category: string; payment_method: string }[];

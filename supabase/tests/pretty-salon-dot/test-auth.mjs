@@ -59,6 +59,82 @@ if(phase==="create") {
  save(accounts);
  console.log("Login real: Dot recibe rol reminder_dot; Erick conserva authenticated. Sesiones guardadas privadamente.");
 
+
+} else if(phase==="legacy-state" || phase==="state") {
+ const accounts=JSON.parse(readFileSync(path,"utf8")), dot=accounts.dot.access_token, owner=accounts.erick.access_token;
+ const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/El_Salvador",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+ const part=type=>parts.find(p=>p.type===type).value;
+ const date=part("year")+"-"+part("month")+"-"+part("day");
+ const preview=async request=>success(await rpc("pretty_salon_dot_preview",dot,{p_request:request}),"Vista previa");
+ const invoke=async(operation)=>success(await rpc("pretty_salon_dot_register",dot,{p_operation_id:operation.key,p_request:operation.request,p_expected_preview:operation.plan}),"Registro/reintento");
+ const prepare=async request=>({key:crypto.randomUUID(),request,plan:await preview(request)});
+ const verify=async key=>success(await rpc("pretty_salon_dot_result",dot,{p_operation_id:key}),"Resultado vigente");
+ const ledgerPath=join(scratch,"state-fixtures.json");
+ const transaction={kind:"income",date,amount:25,concept:"Prueba estado legado",category:"Servicios",method:"Efectivo",status:"paid",contact:"",notes:" nota ficticia "};
+ if(phase==="legacy-state"){
+   const old=await prepare(transaction);old.result=await invoke(old);
+   const lookup=success(await rpc("pretty_salon_dot_lookup",dot,{p_query:"Ana ficticia"}),"Ingreso previo");
+   const collect=await prepare({kind:"collect",date,method:"Cuenta Banco",transaction_id:lookup.pending_income[0].id});collect.result=await invoke(collect);
+   writeFileSync(ledgerPath,JSON.stringify({old,collect}),{mode:0o600});
+ } else {
+   const {old,collect}=JSON.parse(readFileSync(ledgerPath,"utf8"));
+   const {register: loader}=await import("node:module");
+   loader("../../../features/recordatorios/tests/typescript-loader.mjs",import.meta.url);
+   const {parseCompactSalonDotRequest,matchesConfirmedSalonTarget,sameSalonDotRequest,previewSalonDot,registerSalonDot,resultSalonDot}=await import("../../../features/pretty-salon/services/prettySalonDotService.ts");
+   const client={async rpc(name,args){
+     const response=await rpc(name,dot,args);
+     return response.status>=200&&response.status<300?{data:response.data,error:null}:{data:null,error:response.data};
+   }};
+   const target=collect.plan.target;
+   const approvedTarget=Object.fromEntries(["id","date","concept","category","contact","amount","method"].map(k=>[k,target[k]]));
+   const compactCollect=parseCompactSalonDotRequest(JSON.stringify({...collect.request,confirmed_target:approvedTarget}));
+   assert.deepEqual(compactCollect.request,collect.request);
+   assert.equal(sameSalonDotRequest(transaction,Object.fromEntries(Object.entries(transaction).reverse())),true);
+   assert.equal(sameSalonDotRequest(transaction,{...transaction,amount:26}),false);
+   assert.equal(matchesConfirmedSalonTarget(collect.plan,compactCollect.confirmedTarget),true);
+   assert.equal(matchesConfirmedSalonTarget(collect.plan,{...approvedTarget,amount:1}),false);
+   assert.equal(matchesConfirmedSalonTarget(collect.plan),false);
+   assert.equal((await verify(old.key)).status,"registered");
+   assert.equal((await verify(collect.key)).status,"registered");
+   assert.equal((await verify(old.key)).current_movement.notes,"nota ficticia");
+   const edit=(id,body)=>call(restUrl+"/pretty_salon_transactions?id=eq."+id,owner,body,"PATCH");
+   const remove=id=>call(restUrl+"/pretty_salon_transactions?id=eq."+id,owner,undefined,"DELETE");
+   success(await edit(old.result.movement_id,{amount:26}),"Edición manual legado");
+   let status=await verify(old.key);
+   assert.equal(status.status,"modified");assert.equal(status.current_movement.amount,26);
+   assert.equal(status.summary.request.amount,25);
+   assert.deepEqual(await invoke(old),status);
+   success(await remove(old.result.movement_id),"Eliminación manual legado");
+   status=await verify(old.key);
+   assert.equal(status.status,"deleted");assert.equal(status.current_movement,null);
+   assert.equal(status.movement_id,old.result.movement_id);
+   assert.deepEqual(await invoke(old),status);
+   // La nueva instrucción se confirma explícitamente con una clave diferente.
+   const parsed=parseCompactSalonDotRequest(JSON.stringify(transaction));
+   const approved=await previewSalonDot(client,parsed.request);
+   const key=crypto.randomUUID();
+   assert.equal(await resultSalonDot(client,key),null);
+   assert.equal(matchesConfirmedSalonTarget(approved),true);
+   const created=await registerSalonDot(client,key,approved);
+   assert.equal(created.status,"registered");
+   assert.notEqual(created.movement_id,old.result.movement_id);
+   assert.equal(created.current_movement.amount,25);
+   assert.deepEqual(await resultSalonDot(client,key),created);
+   assert.deepEqual(await registerSalonDot(client,key,approved),created);
+   const fresh=await prepare({...transaction,concept:"Prueba estado nuevo"});fresh.result=await invoke(fresh);
+   success(await edit(fresh.result.movement_id,{notes:"Cambio manual"}),"Edición nueva");
+   assert.equal((await verify(fresh.key)).status,"modified");
+   assert.equal((await invoke(fresh)).current_movement.notes,"Cambio manual");
+   success(await edit(fresh.result.movement_id,{owner_id:accounts.other.id}),"Cambio de propietario ajeno");
+   const hidden=await verify(fresh.key);assert.equal(hidden.status,"modified");assert.equal(hidden.state_reason,"scope_changed");assert.equal(hidden.current_movement,null);
+   success(await remove(fresh.result.movement_id),"Eliminación nueva");
+   assert.equal((await invoke(fresh)).status,"deleted");
+   success(await edit(collect.result.movement_id,{notes:"Cobro corregido"}),"Edición manual cobro");
+   assert.equal((await verify(collect.key)).status,"modified");
+   denied(await rpc("pretty_salon_dot_result",accounts.other.access_token,{p_operation_id:old.key}),"Consulta ajena");
+   denied(await rpc("pretty_salon_dot_result",owner,{p_operation_id:old.key}),"Usuario normal no usa RPC Dot");
+   console.log("Estado legado y nuevo: vigente, modificado, fuera de alcance y eliminado; reintentos no recrean; nueva clave registra una sola vez.");
+ }
 } else if(phase==="compact") {
  const accounts=JSON.parse(readFileSync(path,"utf8"));
  const dot=accounts.dot.access_token;

@@ -51,18 +51,19 @@ elimine un registro. No se guardan credenciales.
    Si hay más de una coincidencia, pedí a Erick que identifique la correcta.
    Para un abono a gastos pendientes consultá el saldo vigente. No busqués
    registros ajenos al salón.
-3. Pegá el objeto JSON completo en **Entrada compacta** y elegí **Revisar movimiento**. El modo **Campos individuales** queda disponible si necesitás editar uno por uno. Mostrá en el chat el
-   resumen exacto que devuelve el servidor, incluyendo el saldo antes y
-   después si corresponde, el ID y los detalles del ingreso cuando sea
-   un cobro. Indicá las tres acciones **Confirmar movimiento**, **Corregir**
-   y **Cancelar**, utilizando botones cuando el chat de Dot los admita,
-   o solicitando esa respuesta textual explícita.
+3. Mostrá en el chat todos los datos del objeto JSON. Para un cobro incluí
+   los datos del ingreso consultado y para un abono los pendientes vigentes.
+   Para revisar primero con el servidor, usá **Campos individuales → Revisar
+   movimiento** y mostrá el resumen devuelto. Indicá las tres acciones
+   **Confirmar movimiento**, **Corregir** y **Cancelar**, utilizando botones
+   cuando el chat de Dot los admita, o solicitando esa respuesta textual
+   explícita. En captura compacta el botón **Validar, registrar y verificar
+   movimiento confirmado** se usa después de la aprobación de Erick.
 4. Esperá la respuesta de Erick. Si elige Corregir, usá **Corregir** en el
    portal, modificá los campos indicados y presentá el nuevo resumen.
    Si elige Cancelar, usá **Cancelar** y terminá la instrucción. Esas
    acciones no crean movimientos financieros.
-5. Únicamente si Erick confirma el resumen vigente, presioná **Registrar
-   movimiento confirmado en el chat**. Si los datos cambian, presentá el
+5. Únicamente si Erick confirma el resumen vigente, ejecutá el botón de captura compacta o, si revisaste desde los campos individuales, **Registrar movimiento confirmado en el chat**. Si los datos cambian, presentá el
    nuevo resumen y esperá otra confirmación. Si se pierde la respuesta,
    usá **Recuperar operación pendiente** y **Verificar registro**, conservando
    la misma clave y datos; no prepares una segunda operación para resolver
@@ -85,9 +86,7 @@ por la cuenta vinculada; no certifica una aprobación externa.
 | Retiro o reposición | Tipo, fecha, monto, responsable, medio, notas opcionales |
 | Cobro de ingreso | Fecha efectiva actual, ingreso pendiente inequívoco, monto original y medio efectivo/banco |
 
-La prueba de botones en el propio chat y la coordinación con el navegador
-de Dot requieren un ensayo con ese agente. El portal ya implementa las
-acciones de preparación, corrección, cancelación y registro.
+La confirmación individual continúa en el chat de Dot. El portal ejecuta la operación confirmada y verifica su estado actual.
 
 ## Entrada compacta
 
@@ -101,10 +100,58 @@ prueba, por ejemplo:
 Ingresar un único objeto JSON. El monto es un número. Los campos opcionales
 deben incluirse como texto vacío cuando corresponda. Para otros tipos, usar
 los nombres de campos que muestra el panel **Campos admitidos por tipo**.
-La vista previa continúa siendo obligatoria. Al corregir un borrador,
-la entrada queda cargada con el objeto revisado para modificarlo y solicitar
-otra aprobación. Las funciones de registro, verificación y recuperación
-de la clave conservan el comportamiento anterior.
+El botón compacto ejecuta la vista previa, registro y consulta del resultado
+con la aprobación individual de Erick ya obtenida en el chat. La clave se
+guarda antes del intento de escritura. Si se pierde la respuesta, volver a
+pulsar el botón con el mismo objeto recupera la operación intentada y conserva
+su clave; si se guardó un resumen pendiente de revisión, muestra ese resumen. Si el servidor devuelve un cambio,
+el resumen requiere otra aprobación. Para cobros, incluí en el JSON
+`confirmed_target` con id, date, concept, category, contact, amount y method
+del ingreso consultado y confirmado. Si esos datos faltan o cambiaron,
+se presenta el resumen vigente sin escribir nada. El modo de campos
+individuales permite revisar y cancelar antes del registro.
+
+## Verificación del estado actual
+
+La migración incremental `supabase/pretty_salon_dot_estado.sql` conserva las
+operaciones existentes. Los registros nuevos incluyen una instantánea de
+los campos contables al momento de confirmar; para operaciones anteriores
+se reconstruye la comparación desde la solicitud y la vista previa
+conservadas. Para cobros históricos, la vista previa incluía los campos
+del ingreso pero no el UUID de su propietario. Si pasó a otro miembro
+del mismo equipo y mantiene exactamente los mismos datos, ese cambio
+de propietario no puede verificarse retrospectivamente. Los nuevos cobros
+sí conservan ese dato. Si el movimiento queda fuera del equipo, el estado
+indica modificación sin devolver sus datos actuales.
+
+`pretty_salon_dot_result` y los reintentos de `pretty_salon_dot_register`
+devuelven los estados siguientes:
+
+- `registered`: el movimiento existe y sus datos coinciden con la operación.
+- `modified`: sus datos actuales difieren; `current_movement` muestra los
+  campos vigentes cuando corresponde al equipo.
+- `deleted`: falta el movimiento de la operación original. No se recrea.
+- `null` en consulta: no existe una operación confirmada accesible con esa clave.
+
+La consulta mantiene el historial original y no da acceso a movimientos
+ajenos. Si el movimiento fue eliminado manualmente, volver a registrar
+requiere otra instrucción, una nueva aprobación de Erick y una nueva clave.
+La comparación refleja el estado actual de los campos contables; si se
+restauran los mismos valores, el estado vuelve a coincidir.
+
+Para probar la migración de operaciones antiguas y nuevas con cambios
+manuales, ejecutar el mismo guion local con `--estado`. El modo normal
+también aplica la migración y comprueba las reglas anteriores.
+
+### Publicación posterior
+
+Solo con autorización de Erick: pausar el uso de Dot en Pretty Salon durante
+la actualización (las pestañas anteriores muestran mensajes del contrato
+previo). Ejecutar únicamente `pretty_salon_dot_estado.sql` sobre la versión
+ya instalada, publicar el frontend y recargar la sesión de Dot. No requiere
+cambiar la cuenta, RLS ni el Auth Hook. Las operaciones antiguas permanecen
+en el historial. Si se necesita suspender el salón, usar su permiso
+independiente sin afectar Recordatorios.
 
 ### Medición aislada de la captura
 
@@ -167,7 +214,7 @@ habilitar Dot. El sistema manual permite transferencias y reposiciones
 por importes que pueden dejar un saldo negativo. La integración conserva
 esas reglas; el único límite acumulado adicional validado para operaciones
 existentes es el abono a gastos pendientes, que ya controlaba el formulario.
-2. Ejecutar únicamente `supabase/pretty_salon_dot.sql` después de los SQL
+2. Para una instalación nueva, ejecutar `supabase/pretty_salon_dot.sql` y luego `supabase/pretty_salon_dot_estado.sql` después de los SQL
    ya instalados de Pretty Salon, Cuadre y Recordatorios Dot. La migración
    no crea cuentas ni concede el permiso a ninguna identidad.
 3. En el SQL Editor, vincular el permiso a la identidad Dot existente

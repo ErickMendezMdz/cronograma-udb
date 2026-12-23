@@ -88,6 +88,21 @@ psql_local -f "$scratch/fixtures.sql"
 psql_local -c "notify pgrst,'reload schema'"
 sleep 1
 node "$script_dir/test-auth.mjs" login "$scratch"
+if [[ ${1:-} == "--estado" ]]; then
+  node "$script_dir/test-auth.mjs" legacy-state "$scratch"
+  legacy_digest=$(psql_local -At -c "select md5(jsonb_agg(to_jsonb(o) order by dot_id,operation_id)::text) from reminder_dot_private.salon_operations o")
+fi
+psql_local -f "$repo/supabase/pretty_salon_dot_estado.sql"
+psql_local -c "notify pgrst,'reload schema'"
+sleep 1
+if [[ ${1:-} == "--estado" ]]; then
+  node "$script_dir/test-auth.mjs" state "$scratch"
+  [[ $(psql_local -At -c "select md5(jsonb_agg(to_jsonb(o) order by dot_id,operation_id)::text) from reminder_dot_private.salon_operations o where not result ? 'movement_snapshot'") == "$legacy_digest" ]]
+  [[ $(psql_local -At -c 'select count(*) from reminder_dot_private.salon_operations') == 4 ]]
+  [[ $(psql_local -At -c "select count(*) from public.pretty_salon_transactions where concept='Prueba estado legado'") == 1 ]]
+  echo 'Historial conservado; registro nuevo solo con clave nueva.'
+  exit 0
+fi
 if [[ ${1:-} == "--compact" ]]; then
   node "$script_dir/test-auth.mjs" compact "$scratch"
   [[ $(psql_local -At -c 'select count(*) from reminder_dot_private.salon_operations') == 1 ]]

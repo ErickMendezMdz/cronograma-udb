@@ -6,7 +6,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/Button";
 import { incomeCategories, expenseCategories, incomePaymentMethods, expensePaymentMethods, cashMovementMethods, expenseSettlementMethods } from "../constants";
 import { money } from "../utils";
-import { lookupSalonDot, parseSalonDotRequest, previewSalonDot, registerSalonDot, resultSalonDot, SalonDotRpcError, type SalonDotRequest, type SalonDotPreview, type SalonDotLookup, type SalonDotResult } from "../services/prettySalonDotService";
+import { lookupSalonDot, parseCompactSalonDotRequest, matchesConfirmedSalonTarget, sameSalonDotRequest, previewSalonDot, registerSalonDot, resultSalonDot, SalonDotRpcError, type SalonDotRequest, type SalonDotPreview, type SalonDotLookup, type SalonDotResult } from "../services/prettySalonDotService";
 
 const types = { income: "Ingreso", expense: "Gasto", transfer: "Traslado", expense_payment: "Abono a gastos pendientes", borrow: "Préstamo retirado", repay: "Reposición", collect: "Cobro de ingreso pendiente" };
 type Kind = keyof typeof types;
@@ -54,6 +54,58 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
     const preview = await previewSalonDot(client, request);
     const next = { operationId: crypto.randomUUID(), preview, attempted: false };
     await save(next); setOperationId(next.operationId); setResult(null);
+    return next;
+  }
+  function resultMessage(verified: SalonDotResult | null) {
+    if (!verified) return "No se encontró una operación confirmada.";
+    if (!Object.hasOwn(verified, "current_movement") || (verified.status === "registered" && !verified.current_movement)) {
+      return "El servidor todavía no confirmó el estado actual. Conservá la clave.";
+    }
+    if (verified.status === "deleted") return "Movimiento eliminado manualmente. La operación histórica se conserva. Un nuevo registro requiere otra aprobación y clave.";
+    if (verified.status === "modified") return verified.state_reason === "scope_changed"
+      ? "El movimiento fue modificado y ya está fuera del alcance autorizado. La operación original no se repite."
+      : "Movimiento modificado desde el flujo manual. Revisá el estado actual; la operación original no se repite.";
+    return "Movimiento vigente y verificado en el servidor.";
+  }
+  async function confirmMovement(operation: Pending) {
+    const next = { ...operation, attempted: true }; await save(next);
+    let response: SalonDotResult;
+    try {
+      response = await registerSalonDot(client, next.operationId, next.preview);
+    } catch (error) {
+      // Una respuesta SQL de validación es un rechazo definitivo; una pérdida de red conserva la clave.
+      if (error instanceof SalonDotRpcError && ["22023", "PT409", "42501", "22007", "22P02"].includes(error.code)) {
+        const verified = await resultSalonDot(client, next.operationId);
+        if (!verified) await save({ ...next, attempted: false });
+      }
+      throw error;
+    }
+    if (response.status === "review_required" && response.preview) {
+      await save({ ...next, preview: response.preview, attempted: false }); setMessage("El resumen cambió. Pedí una nueva confirmación."); return;
+    }
+    const verified = await resultSalonDot(client, next.operationId);
+    if (!verified || verified.movement_id !== response.movement_id || !Object.hasOwn(verified, "current_movement") || (verified.status === "registered" && !verified.current_movement)) throw new Error("Resultado aún sin verificar. Conservá la clave.");
+    setResult(verified); await save(null); resetDraft(); setMessage(resultMessage(verified));
+  }
+  async function submitCompact() {
+    const { request, confirmedTarget } = parseCompactSalonDotRequest(compact);
+    const saved = localStorage.getItem(await storageKey());
+    if (saved) {
+      const operation = JSON.parse(saved) as Pending;
+      setPending(operation); setOperationId(operation.operationId);
+      if (operation.attempted && sameSalonDotRequest(operation.preview.request, request)) {
+        await confirmMovement(operation);
+      } else {
+        setMessage("Hay una operación guardada. Revisá su resumen antes de continuar.");
+      }
+      return;
+    }
+    const operation = await prepareMovement(request);
+    if (!matchesConfirmedSalonTarget(operation.preview, confirmedTarget)) {
+      setMessage("Revisá el ingreso vigente y pedí una nueva confirmación en el chat.");
+      return;
+    }
+    await confirmMovement(operation);
   }
   function resetDraft() {
     setFields({});
@@ -64,7 +116,7 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
     if (mode === inputMode) return;
     try {
       if (mode === "fields" && compact.trim()) {
-        const { kind: nextKind, ...rest } = parseSalonDotRequest(compact);
+        const { kind: nextKind, ...rest } = parseCompactSalonDotRequest(compact).request;
         if (typeof nextKind !== "string" || !Object.hasOwn(types, nextKind)) throw new Error("Seleccioná un tipo válido antes de cambiar a campos.");
         setKind(nextKind as Kind);
         setFields(Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, String(value)])));
@@ -116,7 +168,7 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
         {lookup.pending_income.map(row => <article key={row.id} className="rounded-lg bg-slate-900 p-2">
           <p>{row.transaction_date} · {row.concept} · {row.contact || "Sin contacto"} · {money.format(row.amount)}</p>
           <p className="text-sm">{row.category} · {row.payment_method} · {row.id}</p>
-          <Button variant="secondary" disabled={busy || !!pending} onClick={() => { setKind("collect"); setFields({ transaction_id: row.id }); setCompact(JSON.stringify({ kind: "collect", transaction_id: row.id }, null, 2)); }}>Seleccionar ingreso</Button>
+          <Button variant="secondary" disabled={busy || !!pending} onClick={() => { setKind("collect"); setFields({ transaction_id: row.id }); setCompact(JSON.stringify({ kind: "collect", transaction_id: row.id, confirmed_target: { id: row.id, date: row.transaction_date, concept: row.concept, category: row.category, contact: row.contact, amount: row.amount, method: row.payment_method } }, null, 2)); }}>Seleccionar ingreso</Button>
         </article>)}
         {lookup.pending_income.length === 25 && <p>Se muestran hasta 25 coincidencias. Refiná la búsqueda.</p>}
       </>}
@@ -134,7 +186,7 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
           <Button variant={inputMode === "fields" ? "primary" : "secondary"} disabled={busy} onClick={() => selectMode("fields")}>Campos individuales</Button>
         </div>
         {inputMode === "compact" ? <form className="space-y-3" onSubmit={e => {
-          e.preventDefault(); void run(() => prepareMovement(parseSalonDotRequest(compact)));
+          e.preventDefault(); void run(submitCompact);
         }}>
           <label>Datos del movimiento (JSON)
             <textarea className={field + " min-h-44 font-mono text-sm"} required value={compact}
@@ -148,13 +200,14 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
               <li>transfer: kind, date, amount, from_method, to_method, notes</li>
               <li>expense_payment: kind, date, amount, method, notes</li>
               <li>borrow / repay: kind, date, amount, method, borrower, notes</li>
-              <li>collect: kind, date, method, transaction_id</li>
+              <li>collect: kind, date, method, transaction_id, confirmed_target (id, date, concept, category, contact, amount, method del ingreso consultado)</li>
             </ul>
             <p className="mt-2">Monto numérico, fecha AAAA-MM-DD, estado paid o pending. Indicá los campos opcionales como texto vacío cuando corresponda.</p>
           </details>
-          <Button type="submit" disabled={busy || !compact.trim()}>Revisar movimiento</Button>
+          <p className="text-sm text-slate-400">Usá este botón únicamente después de que Erick haya confirmado los datos en el chat.</p>
+          <Button type="submit" disabled={busy || !compact.trim()}>Validar, registrar y verificar movimiento confirmado</Button>
         </form> : <form className="space-y-3" onSubmit={e => {
-          e.preventDefault(); void run(() => prepareMovement(request()));
+          e.preventDefault(); void run(async () => { await prepareMovement(request()); });
         }}>
         <label>Tipo<select className={field} value={kind} onChange={e => { setKind(e.target.value as Kind | ""); setFields({}); }}><option value="">Elegir</option>{Object.entries(types).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
         {input("date")}{kind !== "collect" && input("amount")}
@@ -174,26 +227,7 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
         <p className="break-all text-sm">Clave de operación {pending.operationId}</p>
         {pending.attempted && <p>Hubo un intento de registro. Consultá el resultado o reintentá con esta misma clave.</p>}
         <div className="flex flex-wrap gap-2">
-          <Button disabled={busy} onClick={() => run(async () => {
-            const next = { ...pending, attempted: true }; await save(next);
-            let response: SalonDotResult;
-            try {
-              response = await registerSalonDot(client, next.operationId, next.preview);
-            } catch (error) {
-              // Una respuesta SQL de validación es un rechazo definitivo; una pérdida de red conserva la clave.
-              if (error instanceof SalonDotRpcError && ["22023", "PT409", "42501", "22007", "22P02"].includes(error.code)) {
-                const verified = await resultSalonDot(client, next.operationId);
-                if (!verified) await save({ ...next, attempted: false });
-              }
-              throw error;
-            }
-            if (response.status === "review_required" && response.preview) {
-              await save({ ...next, preview: response.preview, attempted: false }); setMessage("El resumen cambió. Pedí una nueva confirmación."); return;
-            }
-            const verified = await resultSalonDot(client, next.operationId);
-            if (!verified || verified.movement_id !== response.movement_id) throw new Error("Resultado aún sin verificar. Conservá la clave.");
-            setResult(verified); await save(null); resetDraft(); setMessage("Movimiento registrado y verificado.");
-          })}>{pending.attempted ? "Reintentar mismo registro" : "Registrar movimiento confirmado en el chat"}</Button>
+          <Button disabled={busy} onClick={() => run(() => confirmMovement(pending))}>{pending.attempted ? "Reintentar mismo registro" : "Registrar movimiento confirmado en el chat"}</Button>
           <Button variant="secondary" disabled={busy || pending.attempted} onClick={() => run(async () => {
             const { kind: nextKind, ...rest } = pending.preview.request;
             setKind(nextKind as Kind); setFields(Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)]))); setCompact(JSON.stringify(pending.preview.request, null, 2)); await save(null);
@@ -204,8 +238,8 @@ export function PrettySalonDot({ client }: { client: SupabaseClient }) {
       <label>Clave de operación para verificar<input className={field} value={operationId} onChange={e => setOperationId(e.target.value)} /></label>
       <Button variant="secondary" disabled={busy || !operationId} onClick={() => run(async () => {
         const verified = await resultSalonDot(client, operationId); setResult(verified);
-        if (verified && pending?.operationId === operationId) { await save(null); resetDraft(); }
-        setMessage(verified ? "Registro verificado en el servidor." : "No se encontró un registro confirmado.");
+        if (verified && Object.hasOwn(verified, "current_movement") && (verified.status !== "registered" || verified.current_movement) && pending?.operationId === operationId) { await save(null); resetDraft(); }
+        setMessage(resultMessage(verified));
       })}>Verificar registro</Button>
       {result && <pre className="whitespace-pre-wrap break-all rounded bg-slate-900 p-3">{JSON.stringify(result, null, 2)}</pre>}
       {message && <p role="status">{message}</p>}
