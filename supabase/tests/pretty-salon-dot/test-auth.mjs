@@ -58,7 +58,75 @@ if(phase==="create") {
  }
  save(accounts);
  console.log("Login real: Dot recibe rol reminder_dot; Erick conserva authenticated. Sesiones guardadas privadamente.");
- } else if(phase==="operations") {
+
+} else if(phase==="compact") {
+ const accounts=JSON.parse(readFileSync(path,"utf8"));
+ const dot=accounts.dot.access_token;
+ const {register: loader}=await import("node:module");
+ loader("../../../features/recordatorios/tests/typescript-loader.mjs",import.meta.url);
+ const {parseSalonDotRequest,previewSalonDot,registerSalonDot,resultSalonDot}=await import("../../../features/pretty-salon/services/prettySalonDotService.ts");
+ const {performance}=await import("node:perf_hooks");
+ const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/El_Salvador",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+ const part=(type)=>parts.find(p=>p.type===type).value;
+ const date=part("year")+"-"+part("month")+"-"+part("day");
+ const original={kind:"income",date,amount:25,concept:"Prueba compacta",category:"Servicios",method:"Efectivo",status:"paid",contact:"",notes:""};
+ const sampleByKind=[
+  original,
+  {...original,kind:"expense",category:"Insumos"},
+  {kind:"transfer",date,amount:2,from_method:"Efectivo",to_method:"Cuenta Banco",notes:""},
+  {kind:"expense_payment",date,amount:2,method:"Donacion",notes:""},
+  {kind:"borrow",date,amount:2,method:"Efectivo",borrower:"Persona ficticia",notes:""},
+  {kind:"repay",date,amount:2,method:"Efectivo",borrower:"Persona ficticia",notes:""},
+  {kind:"collect",date,method:"Cuenta Banco",transaction_id:crypto.randomUUID()},
+ ];
+ for (const obj of sampleByKind) assert.deepEqual(parseSalonDotRequest(JSON.stringify(obj)),obj);
+ for (const invalid of ["{","[]","null","42", '{"amount":null}', '{"object":{}}','{"amount":true}','{"amount":1e400}']) {
+   assert.throws(()=>parseSalonDotRequest(invalid),"Entrada inválida rechazada");
+ }
+ let calls=[];
+ const client={async rpc(name,args) {
+   calls.push({name,args});
+   const response=await rpc(name,dot,args);
+   return response.status>=200 && response.status<300 ? {data:response.data,error:null} : {data:null,error:response.data};
+ }};
+ await assert.rejects(previewSalonDot(client,parseSalonDotRequest('{"kind":"income"}')));
+ await assert.rejects(previewSalonDot(client,parseSalonDotRequest(JSON.stringify({...original,amount:"25"}))));
+ await assert.rejects(previewSalonDot(client,parseSalonDotRequest(JSON.stringify({...original,owner_id:accounts.other.id}))));
+ const timed=async work=>{const start=performance.now();const result=await work();return {result,ms:performance.now()-start};};
+ const median=values=>{const ordered=[...values].sort((a,b)=>a-b);return (ordered[4]+ordered[5])/2;};
+ // Calentar una vez; después alternar los dos caminos sobre el mismo RPC, sin registrar movimientos.
+ await previewSalonDot(client,original);
+ const manual=[],compact=[];
+ for(let i=0;i<10;i++){
+   const one=await timed(()=>previewSalonDot(client,{...original}));
+   const two=await timed(()=>previewSalonDot(client,parseSalonDotRequest(JSON.stringify(original))));
+   assert.deepEqual(one.result,two.result);
+   manual.push(one.ms);compact.push(two.ms);
+ }
+ const initial=await previewSalonDot(client,parseSalonDotRequest(JSON.stringify({...original,amount:20})));
+ assert.equal(initial.request.amount,20);
+ const corrected=await timed(()=>previewSalonDot(client,parseSalonDotRequest(JSON.stringify(original))));
+ assert.equal(corrected.result.request.amount,25);
+ const cancelled=await previewSalonDot(client,parseSalonDotRequest(JSON.stringify({...original,concept:"Prueba cancelada"})));
+ assert.equal(cancelled.status,"ready");
+ assert.equal(calls.filter(c=>c.name==="pretty_salon_dot_register").length,0);
+ const operation=crypto.randomUUID();
+ const registered=await timed(async()=>{
+   const response=await registerSalonDot(client,operation,corrected.result);
+   const verified=await resultSalonDot(client,operation);
+   assert.equal(response.movement_id,verified.movement_id);
+   return response;
+ });
+ const retry=await registerSalonDot(client,operation,corrected.result);
+ assert.deepEqual(retry,registered.result);
+ assert.equal(calls.filter(c=>c.name==="pretty_salon_dot_register").length,2);
+ console.log(JSON.stringify({
+   muestras_por_captura:10,mediana_campos_ms:Number(median(manual).toFixed(2)),
+   mediana_compacta_ms:Number(median(compact).toFixed(2)),correccion_ms:Number(corrected.ms.toFixed(2)),
+   registro_y_verificacion_ms:Number(registered.ms.toFixed(2))
+ }));
+ console.log("Siete tipos preservados; entradas inválidas y campos ajenos rechazados; corrección y cancelación sin escrituras; reintento devuelve el mismo registro.");
+} else if(phase==="operations") {
  const accounts=JSON.parse(readFileSync(path,"utf8")); const dot=accounts.dot.access_token, owner=accounts.erick.access_token, other=accounts.other.access_token;
  const parts=new Intl.DateTimeFormat("en-US",{timeZone:"America/El_Salvador",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
  const part=(type)=>parts.find(p=>p.type===type).value;

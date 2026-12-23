@@ -1,6 +1,22 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export type SalonDotRequest = Record<string, string | number>;
+
+// El servidor valida los campos y las reglas de cada movimiento.
+export function parseSalonDotRequest(text: string): SalonDotRequest {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error("Ingresá un objeto JSON válido.");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.values(value).some(item => typeof item !== "string" &&
+        (typeof item !== "number" || !Number.isFinite(item)))) {
+    throw new Error("Ingresá un único movimiento con valores de texto o número.");
+  }
+  return value as SalonDotRequest;
+}
 export type SalonDotPreview = {
   status: "ready";
   request: SalonDotRequest;

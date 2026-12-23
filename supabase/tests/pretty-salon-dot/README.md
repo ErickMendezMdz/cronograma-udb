@@ -51,7 +51,7 @@ elimine un registro. No se guardan credenciales.
    Si hay más de una coincidencia, pedí a Erick que identifique la correcta.
    Para un abono a gastos pendientes consultá el saldo vigente. No busqués
    registros ajenos al salón.
-3. Completá los campos y elegí **Revisar movimiento**. Mostrá en el chat el
+3. Pegá el objeto JSON completo en **Entrada compacta** y elegí **Revisar movimiento**. El modo **Campos individuales** queda disponible si necesitás editar uno por uno. Mostrá en el chat el
    resumen exacto que devuelve el servidor, incluyendo el saldo antes y
    después si corresponde, el ID y los detalles del ingreso cuando sea
    un cobro. Indicá las tres acciones **Confirmar movimiento**, **Corregir**
@@ -88,6 +88,44 @@ por la cuenta vinculada; no certifica una aprobación externa.
 La prueba de botones en el propio chat y la coordinación con el navegador
 de Dot requieren un ensayo con ese agente. El portal ya implementa las
 acciones de preparación, corrección, cancelación y registro.
+
+## Entrada compacta
+
+La captura compacta utiliza el contrato de la RPC existente. Un ingreso de
+prueba, por ejemplo:
+
+```json
+{"kind":"income","date":"2026-12-23","amount":25,"concept":"Prueba ficticia","category":"Servicios","method":"Efectivo","status":"paid","contact":"","notes":""}
+```
+
+Ingresar un único objeto JSON. El monto es un número. Los campos opcionales
+deben incluirse como texto vacío cuando corresponda. Para otros tipos, usar
+los nombres de campos que muestra el panel **Campos admitidos por tipo**.
+La vista previa continúa siendo obligatoria. Al corregir un borrador,
+la entrada queda cargada con el objeto revisado para modificarlo y solicitar
+otra aprobación. Las funciones de registro, verificación y recuperación
+de la clave conservan el comportamiento anterior.
+
+### Medición aislada de la captura
+
+Con los binarios del ensayo local, ejecutar:
+
+```bash
+bash supabase/tests/pretty-salon-dot/test-local.sh --compact
+```
+
+Compara diez vistas previas por cada modo con el mismo RPC y los mismos
+datos ficticios, tras una llamada de calentamiento. Mide el tiempo local
+de preparación del objeto y respuesta de red, y luego registro y verificación.
+Prueba además los siete contratos de entrada, rechazo de entradas inválidas,
+corrección, cancelación y reintento con la misma clave. El guion comprueba
+que existe exactamente un movimiento de $25 y ningún movimiento cancelado.
+
+La medición no incluye el tiempo que Dot tarda en navegar, escribir, ni
+esperar la respuesta de Erick en el chat; ese tiempo depende del agente
+y la conexión. La captura de un ingreso con siete campos obligatorios
+requiere siete cargas y una revisión mediante campos individuales,
+frente a una carga y una revisión en el modo compacto.
 
 ## Prueba aislada
 

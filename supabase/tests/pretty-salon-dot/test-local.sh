@@ -88,6 +88,14 @@ psql_local -f "$scratch/fixtures.sql"
 psql_local -c "notify pgrst,'reload schema'"
 sleep 1
 node "$script_dir/test-auth.mjs" login "$scratch"
+if [[ ${1:-} == "--compact" ]]; then
+  node "$script_dir/test-auth.mjs" compact "$scratch"
+  [[ $(psql_local -At -c 'select count(*) from reminder_dot_private.salon_operations') == 1 ]]
+  [[ $(psql_local -At -c "select count(*) from public.pretty_salon_transactions where concept='Prueba compacta' and amount=25") == 1 ]]
+  [[ $(psql_local -At -c "select count(*) from public.pretty_salon_transactions where concept='Prueba cancelada'") == 0 ]]
+  echo 'Registro único y cancelación sin escrituras verificados.'
+  exit 0
+fi
 node "$script_dir/test-auth.mjs" operations "$scratch"
 [[ $(psql_local -At -c 'select count(*) from reminder_dot_private.salon_operations') == 11 ]]
 psql_local -c 'update reminder_dot_private.salon_permissions set active=false'
