@@ -550,3 +550,26 @@ test("Dot: lectura restringida usa el cálculo por cuota del portal y el envío 
   assert.equal(requests[1].name, "reminder_dot_submit");
   assert.equal(requests[1].args.p_reference, "FICTICIO-001");
 });
+
+test("Dot: entrada compacta envía un depósito mixto con una única referencia y RPC", async () => {
+  const { parseCompactDeposit, submitDotProposal } = await import("../services/dotService.ts");
+  const input = {
+    reference: "FICTICIO-MIXTO", email_message_id: "mensaje",
+    p_account_id: "account-1", p_payer_name: "Persona ficticia", p_amount: 25, p_received_at: "2026-12-23", p_notes: "",
+    p_targets: [{ case_id: "case-1", purchase_id: "purchase-1", participant_id: "person-1", amount: 20 }],
+    p_spotify_targets: [{ member_id: "member-1", billing_month: "2026-12", amount: 5 }],
+  };
+  const parsed = parseCompactDeposit(JSON.stringify(input));
+  const calls = [];
+  const client = { async rpc(name, args) {
+    calls.push({ name, args });
+    return { data: { proposal_id: "proposal-mixed", status: "pending" }, error: null };
+  } };
+  assert.equal((await submitDotProposal(client, parsed.reference, parsed.email, parsed.request)).status, "pending");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "reminder_dot_submit_mixed");
+  assert.deepEqual(calls[0].args.p_targets, input.p_targets);
+  assert.deepEqual(calls[0].args.p_spotify_targets, input.p_spotify_targets);
+  assert.equal(calls[0].args.p_amount, 25);
+  assert.throws(() => parseCompactDeposit(JSON.stringify({ ...input, owner_id: "ajeno" })));
+});

@@ -1,10 +1,10 @@
 import { ModuleShell } from "@/components/layout/ModuleShell";
-import { SpotifyFamilyDashboard } from "@/features/spotify-familiar/components/SpotifyFamilyDashboard";
+import { SpotifyFamilyAccess } from "@/features/spotify-familiar/components/SpotifyFamilyAccess";
 
 export default function SpotifyFamiliarPage() {
   return (
     <ModuleShell title="Spotify Familiar">
-      <SpotifyFamilyDashboard />
+      <SpotifyFamilyAccess />
     </ModuleShell>
   );
 }

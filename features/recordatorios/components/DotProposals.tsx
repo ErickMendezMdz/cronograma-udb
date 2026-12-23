@@ -7,13 +7,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/Button";
 import type { SavingsAccount, SharedCase } from "../types";
 import { formatMoney, getInstallmentCoverage, localDateValue } from "../utils";
-import type { DistributionTarget, ReceiptRequest } from "../services/remindersService";
-import { approveDotProposal, linkDotProposal, listDotProposals, loadDotObligations, rejectDotProposal, reviewDotProposal, submitDotProposal, type DotProposal, type DotReview } from "../services/dotService";
+import type { DistributionTarget } from "../services/remindersService";
+import { approveDotProposal, linkDotProposal, listDotProposals, loadDotObligations, loadDotSpotify, parseCompactDeposit, rejectDotProposal, reviewDotProposal, submitDotProposal, type DotProposal, type DotReview, type DotReceiptRequest, type SpotifyPending, type SpotifyTarget } from "../services/dotService";
 
 const field = "w-full rounded-lg border border-slate-600 bg-slate-950 p-2 text-slate-100";
 const panel = "space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-4";
 const blankTarget = (): DistributionTarget => ({ case_id: "", purchase_id: "", participant_id: "", amount: 0 });
-const blankRequest = (): ReceiptRequest => ({ p_account_id: "", p_payer_name: "", p_amount: 0, p_received_at: localDateValue(), p_notes: "", p_targets: [] });
+const blankRequest = (): DotReceiptRequest => ({ p_account_id: "", p_payer_name: "", p_amount: 0, p_received_at: localDateValue(), p_notes: "", p_targets: [], p_spotify_targets: [] });
 const statuses = { pending: "Pendiente", approved: "Aprobada", rejected: "Rechazada", linked: "Vinculada" };
 const labelTarget = (cases: SharedCase[], row: Omit<DistributionTarget, "amount">) => {
   const c = cases.find(item => item.id === row.case_id);
@@ -34,12 +34,15 @@ function useAction() {
   return { message, setMessage, busy, run };
 }
 
-function ProposalFields({ request, onChange, cases, accounts, lockedAccount, disabled }: {
-  request: ReceiptRequest; onChange: (request: ReceiptRequest) => void; cases: SharedCase[];
-  accounts: SavingsAccount[]; lockedAccount?: boolean; disabled: boolean;
+function ProposalFields({ request, onChange, cases, accounts, spotify, lockedAccount, disabled }: {
+  request: DotReceiptRequest; onChange: (request: DotReceiptRequest) => void; cases: SharedCase[];
+  accounts: SavingsAccount[]; spotify: SpotifyPending[]; lockedAccount?: boolean; disabled: boolean;
 }) {
-  const update = (fields: Partial<ReceiptRequest>) => onChange({ ...request, ...fields });
+  const update = (fields: Partial<DotReceiptRequest>) => onChange({ ...request, ...fields });
   const editTarget = (index: number, target: DistributionTarget) => update({ p_targets: request.p_targets.map((row, i) => i === index ? target : row) });
+  const spotifyTargets = request.p_spotify_targets ?? [];
+  const editSpotify = (index: number, target: SpotifyTarget) => update({ p_spotify_targets: spotifyTargets.map((row, i) => i === index ? target : row) });
+  const spotifyMembers = [...new Map(spotify.map(item => [item.member_id, item.name])).entries()];
   return <fieldset disabled={disabled} className="space-y-3">
     <div className="grid gap-3 sm:grid-cols-2">
       <label>Depositante<input className={field} required value={request.p_payer_name} onChange={e => update({ p_payer_name: e.target.value })} /></label>
@@ -62,13 +65,30 @@ function ProposalFields({ request, onChange, cases, accounts, lockedAccount, dis
         <Button type="button" variant="secondary" onClick={() => update({ p_targets: request.p_targets.filter((_, i) => i !== index) })}>Quitar destino</Button>
       </div>;
     })}
-    <Button type="button" variant="secondary" disabled={request.p_targets.length >= 50} onClick={() => update({ p_targets: [...request.p_targets, blankTarget()] })}>Agregar destino</Button>
+    <Button type="button" variant="secondary" disabled={request.p_targets.length >= 50} onClick={() => update({ p_targets: [...request.p_targets, blankTarget()] })}>Agregar destino Recordatorios</Button>
+    {spotifyTargets.map((target, index) => {
+      const pending = spotify.filter(item => item.member_id === target.member_id).sort((a,b) => a.billing_month.localeCompare(b.billing_month));
+      return <div key={index} className="grid gap-2 rounded-xl border border-emerald-800 p-3 sm:grid-cols-3">
+        <label>Miembro Spotify<select className={field} required value={target.member_id} onChange={e => {
+          const first = spotify.filter(item => item.member_id === e.target.value).sort((a,b) => a.billing_month.localeCompare(b.billing_month))[0];
+          editSpotify(index, { member_id: e.target.value, billing_month: first?.billing_month ?? "", amount: first ? first.pending_cents / 100 : 0 });
+        }}><option value="">Seleccionar</option>{spotifyMembers.map(([id,name]) => <option key={id} value={id}>{name}</option>)}
+        {target.member_id && !spotifyMembers.some(([id]) => id === target.member_id) && <option value={target.member_id}>{target.member_id} (sin pendientes vigentes)</option>}</select></label>
+        <label>Primera mensualidad<input className={field} type="month" required value={target.billing_month} onChange={e => editSpotify(index,{...target,billing_month:e.target.value})} /></label>
+        <label>Importe Spotify<input className={field} required type="number" step="0.01" min="0.01" value={target.amount || ""} onChange={e => editSpotify(index,{...target,amount:Number(e.target.value)})} /></label>
+        {pending[0] && <p className="text-sm text-slate-400">Primera vigente {pending[0].billing_month} · {formatMoney(pending[0].pending_cents/100)}</p>}
+        <Button variant="secondary" type="button" onClick={() => update({p_spotify_targets:spotifyTargets.filter((_,i)=>i!==index)})}>Quitar Spotify</Button>
+      </div>;
+    })}
+    <Button type="button" variant="secondary" disabled={spotifyTargets.length >= 50} onClick={() => update({p_spotify_targets:[...spotifyTargets,{member_id:"",billing_month:"",amount:0}]})}>Agregar destino Spotify</Button>
   </fieldset>;
 }
 
 export function DotDashboard({ client }: { client: SupabaseClient }) {
   const router = useRouter();
   const [data, setData] = useState<Awaited<ReturnType<typeof loadDotObligations>> | null>(null);
+  const [spotify, setSpotify] = useState<SpotifyPending[]>([]);
+  const [compact, setCompact] = useState("");
   const [request, setRequest] = useState(blankRequest);
   const [reference, setReference] = useState("");
   const [email, setEmail] = useState("");
@@ -78,7 +98,7 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
     <div className="flex justify-between gap-3"><h1 className="text-2xl font-semibold">Acceso de Dot</h1><Link className="underline" href="/pretty-escritorio">Pretty Salon</Link><Button variant="secondary" onClick={() => action.run(async () => { await client.auth.signOut(); router.replace("/login"); })}>Salir</Button></div>
     <section className={panel}>
       <h2 className="text-lg font-semibold">Obligaciones pendientes</h2>
-      <Button disabled={action.busy} onClick={() => action.run(async () => setData(await loadDotObligations(client)))}>Consultar obligaciones</Button>
+      <Button disabled={action.busy} onClick={() => action.run(async () => { const [next,monthly] = await Promise.all([loadDotObligations(client),loadDotSpotify(client)]); setData(next); setSpotify(monthly); })}>Consultar obligaciones</Button>
       {data && <>
         <label>Filtrar por persona, caso o compra<input className={field} value={filter} onChange={e => setFilter(e.target.value)} /></label>
         {data.cases.flatMap(c => getInstallmentCoverage(c).flatMap(row => c.participants.map(person => {
@@ -92,8 +112,24 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
             <Button variant="secondary" type="button" disabled={action.busy || !!issue} onClick={() => setRequest(current => ({ ...current, p_targets: [...current.p_targets.filter(item => !(item.purchase_id === target.purchase_id && item.participant_id === target.participant_id)), target] }))}>Agregar al borrador</Button>
           </div>;
         })))}
+        <h3 className="font-semibold">Spotify Familiar</h3>
+        {!spotify.length && <p className="text-sm text-slate-400">No hay mensualidades pendientes.</p>}
+        {spotify.filter(item => item.name.toLowerCase().includes(filter.toLowerCase())).map(item => <div key={item.member_id+item.billing_month} className="rounded-lg bg-slate-950 p-3">
+          <p>{item.name} · {item.billing_month} · Cuota {formatMoney(item.due_cents/100)} · Pendiente {formatMoney(item.pending_cents/100)}</p>
+          <Button type="button" variant="secondary" disabled={action.busy || spotify.some(row => row.member_id===item.member_id && row.billing_month<item.billing_month)} onClick={() => setRequest(current => ({...current,p_spotify_targets:[...(current.p_spotify_targets ?? []).filter(row=>row.member_id!==item.member_id),{member_id:item.member_id,billing_month:item.billing_month,amount:item.pending_cents/100}]}))}>Agregar primera mensualidad</Button>
+        </div>)}
+        <details><summary>Identificadores para entrada compacta</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify({accounts:data.accounts.map(a=>({id:a.id,name:a.name})),recordatorios:data.cases.flatMap(c=>getInstallmentCoverage(c).flatMap(row=>c.participants.filter(p=>row.participantCoverage[p.id]?.pendingCents).map(p=>({case_id:c.id,purchase_id:row.purchaseId,participant_id:p.id,case:c.title,description:row.purchaseDescription,name:p.name,installment:row.number,pending_cents:row.participantCoverage[p.id].pendingCents})))),spotify},null,2)}</pre></details>
       </>}
     </section>
+    {data && <form className={panel} onSubmit={e => { e.preventDefault(); void action.run(async () => {
+      const entry=parseCompactDeposit(compact);
+      const result=await submitDotProposal(client,entry.reference,entry.email,entry.request);
+      action.setMessage("Propuesta "+result.proposal_id+" · "+result.status);
+    }); }}>
+      <h2 className="text-lg font-semibold">Entrada compacta del depósito</h2>
+      <label>Depósito y aplicaciones (JSON)<textarea className={field+" min-h-40 font-mono text-xs"} value={compact} onChange={e=>setCompact(e.target.value)} required placeholder={'{"reference":"...","email_message_id":"","p_account_id":"...","p_payer_name":"...","p_amount":25,"p_received_at":"AAAA-MM-DD","p_notes":"","p_targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":20}],"p_spotify_targets":[{"member_id":"...","billing_month":"AAAA-MM","amount":5}]}'} /></label>
+      <Button type="submit" disabled={action.busy}>Enviar depósito completo a Erick</Button>
+    </form>}
     {data && <form className={panel} onSubmit={e => { e.preventDefault(); void action.run(async () => {
       const result = await submitDotProposal(client, reference, email, request);
       action.setMessage("Propuesta " + result.proposal_id + " · " + result.status);
@@ -101,7 +137,7 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
       <h2 className="text-lg font-semibold">Preparar propuesta</h2>
       <label>Referencia bancaria única<input required maxLength={160} className={field} value={reference} onChange={e => setReference(e.target.value)} /></label>
       <label>ID del mensaje de Gmail (opcional)<input maxLength={300} className={field} value={email} onChange={e => setEmail(e.target.value)} /></label>
-      <ProposalFields request={request} onChange={setRequest} cases={data.cases} accounts={data.accounts} disabled={action.busy} />
+      <ProposalFields request={request} onChange={setRequest} cases={data.cases} accounts={data.accounts} spotify={spotify} disabled={action.busy} />
       <Button type="submit" disabled={action.busy}>Enviar propuesta a Erick</Button>
     </form>}
     {action.message && <p role="status" className="break-words rounded-lg border border-slate-600 p-3">{action.message}</p>}
@@ -113,13 +149,14 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
 }) {
   const action = useAction();
   const [rows, setRows] = useState<DotProposal[] | null>(null);
+  const [spotify, setSpotify] = useState<SpotifyPending[]>([]);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<DotProposal | null>(null);
   const [request, setRequest] = useState(blankRequest);
   const [review, setReview] = useState<DotReview | null>(null);
   const [distinct, setDistinct] = useState(false);
   const [reason, setReason] = useState("");
-  async function fetchPage(page: number) { setRows(await listDotProposals(client, page)); setOffset(page); }
+  async function fetchPage(page: number) { const [next,monthly] = await Promise.all([listDotProposals(client,page),loadDotSpotify(client,true)]); setRows(next); setSpotify(monthly); setOffset(page); }
   function select(proposal: DotProposal) { setSelected(proposal); setRequest(proposal.request); setReview(null); setDistinct(false); setReason(""); }
   async function finish(message: string) {
     setSelected(null); setReview(null); action.setMessage(message);
@@ -133,6 +170,8 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
       {rows?.map(row => <div key={row.id} className="rounded-lg bg-slate-950 p-3 space-y-1">
         <p>{row.request.p_payer_name} · {formatMoney(row.request.p_amount)} · {row.request.p_received_at} · {statuses[row.status]}</p>
         <p className="break-all text-sm text-slate-400">Referencia {row.reference}</p>
+        {(row.request.p_spotify_targets ?? []).length > 0 && <p className="text-sm text-emerald-200">Spotify {formatMoney((row.request.p_spotify_targets ?? []).reduce((sum,t)=>sum+t.amount,0))} · Recordatorios {formatMoney(row.request.p_amount-(row.request.p_spotify_targets ?? []).reduce((sum,t)=>sum+t.amount,0))}</p>}
+        {row.spotify_result?.map(item=><p key={item.member_id+item.billing_month} className="text-sm">Spotify · {item.name ?? item.member_id} · {item.billing_month} · {formatMoney(item.amount_cents/100)} aplicado</p>)}
         {row.resolution_note && <p>{row.resolution_note}</p>}
         {row.status === "pending" && <Button variant="secondary" disabled={action.busy} onClick={() => select(row)}>Revisar</Button>}
       </div>)}
@@ -146,18 +185,20 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
         const next = await reviewDotProposal(client, selected, request);
         setSelected(next.proposal); setRequest(next.proposal.request); setReview(next); setDistinct(false);
       }); }}>
-        <ProposalFields request={request} onChange={next => { setRequest(next); setReview(null); setDistinct(false); }} cases={cases} accounts={accounts} lockedAccount disabled={action.busy} />
+        <ProposalFields request={request} onChange={next => { setRequest(next); setReview(null); setDistinct(false); }} cases={cases} accounts={accounts} spotify={spotify} lockedAccount disabled={action.busy} />
         <Button type="submit" disabled={action.busy}>Guardar cambios y calcular reparto</Button>
       </form>
       {review && <div className="space-y-3 rounded-xl border border-blue-800 p-3">
         <h3 className="font-semibold">Propuesta calculada por el servidor</h3>
-        <p>Asignación {formatMoney(review.preview.applied_cents / 100)} · Recuperación {formatMoney(review.preview.recovered_cents / 100)} · Remanente {formatMoney(review.preview.remaining_cents / 100)}</p>
+        {review.preview.spotify_cents !== undefined && <p>Depósito {formatMoney((review.preview.deposit_cents ?? 0)/100)} · Spotify {formatMoney(review.preview.spotify_cents/100)} · Recepción en Recordatorios {formatMoney(((review.preview.deposit_cents ?? 0)-review.preview.spotify_cents)/100)}</p>}
+        <p>Asignación Recordatorios {formatMoney(review.preview.applied_cents / 100)} · Recuperación {formatMoney(review.preview.recovered_cents / 100)} · Remanente {formatMoney(review.preview.remaining_cents / 100)}</p>
         {review.preview.applications.map(row => <p key={row.purchase_id + row.participant_id + row.installment_number} className="rounded bg-slate-950 p-2">{labelTarget(cases, row)} · cuota {row.installment_number} · {row.due_date} · cubrir {formatMoney(row.amount_cents / 100)} · pendiente {formatMoney(row.pending_after_cents / 100)}</p>)}
-        {review.preview.issues.map((issue, index) => <p key={index} className="text-amber-200">Requiere revisión: {issue.reason} {issue.target && labelTarget(cases, issue.target)}</p>)}
+        {review.preview.spotify_applications?.map(row=><p key={row.member_id+row.billing_month} className="rounded bg-slate-950 p-2">Spotify · {row.name} · {row.billing_month} · aplicar {formatMoney(row.amount_cents/100)} · pendiente {formatMoney((row.pending_after_cents ?? 0)/100)}</p>)}
+        {review.preview.issues.map((issue, index) => <p key={index} className="text-amber-200">Requiere revisión: {issue.reason === "spotify_first_pending_changed" ? `La primera mensualidad Spotify cambió de ${issue.requested_month} a ${issue.current_first_month ?? "ninguna pendiente"}` : issue.reason === "spotify_amount_exceeds_pending" ? `El importe Spotify supera las cuotas pendientes en ${formatMoney((issue.excess_cents ?? 0)/100)}` : issue.reason} {issue.target && labelTarget(cases, issue.target)}</p>)}
         {review.duplicates.length > 0 && <div className="space-y-2 rounded-lg border border-amber-700 p-3">
-          <p>Existen ingresos por la misma cuenta, fecha e importe. Revisá si corresponden a este depósito.</p>
+          <p>Existen posibles coincidencias con ingresos o pagos anteriores. Revisá si corresponden a este depósito.</p>
           {review.duplicates.map(candidate => <div key={candidate.id} className="space-y-1"><p>{candidate.payer} · {candidate.date} · {formatMoney(candidate.amount)} {candidate.linked ? "· Ya vinculado" : ""}</p>
-            <Button variant="secondary" disabled={action.busy || candidate.linked} onClick={() => action.run(async () => {
+            <Button variant="secondary" disabled={action.busy || candidate.linked || !!review.proposal.request.p_spotify_targets?.length || candidate.kind === "spotify"} onClick={() => action.run(async () => {
               if (!window.confirm("¿Vincular este depósito al ingreso existente?")) return;
               await linkDotProposal(client, review.proposal, candidate); await finish("Depósito vinculado");
             })}>Vincular ingreso existente</Button></div>)}
@@ -165,11 +206,11 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
         </div>}
         <Button disabled={action.busy || review.preview.status !== "ready" || (review.duplicates.length > 0 && !distinct)} onClick={() => action.run(async () => {
           const result = await approveDotProposal(client, review, distinct);
-          if (result.status === "confirmed") { await finish("Recepción confirmada " + result.receipt_id); return; }
+          if (result.status === "confirmed") { await finish("Depósito confirmado" + (result.receipt_id ? " · Recepción " + result.receipt_id : "") + (result.spotify_result?.length ? " · Spotify actualizado" : "")); return; }
           setDistinct(false);
           setReview({ ...review, preview: result.preview ?? review.preview, duplicates: result.duplicates ?? review.duplicates });
           action.setMessage("Los datos vigentes cambiaron o requieren conciliación. Revisá la propuesta actualizada antes de confirmar.");
-        })}>Aprobar y registrar recepción</Button>
+        })}>Aprobar depósito y todas sus aplicaciones</Button>
       </div>}
       <label>Motivo de rechazo<input className={field} value={reason} onChange={e => setReason(e.target.value)} /></label>
       <Button variant="secondary" disabled={!reason.trim() || action.busy} onClick={() => action.run(async () => {

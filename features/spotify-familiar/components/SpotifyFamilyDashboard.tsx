@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { MemberForm } from "@/features/spotify-familiar/components/MemberForm";
@@ -153,6 +154,7 @@ export function SpotifyFamilyDashboard() {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <Link href="/prestamos" className="inline-flex items-center rounded-xl border border-slate-700 px-4 py-2 text-sm font-semibold">Propuestas de Dot</Link>
           <Button onClick={() => setShareMode(true)} variant="secondary">
             Vista para compartir
           </Button>

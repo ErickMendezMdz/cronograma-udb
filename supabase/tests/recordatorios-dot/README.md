@@ -176,3 +176,110 @@ No borrar tablas, vínculos ni datos para revertir la publicación.
 
 Gmail se consulta directamente desde Dot. La integración utiliza las tablas,
 RPC, Auth y hosting actuales, sin servicio adicional.
+
+## Propuestas combinadas con Spotify Familiar
+
+La migración incremental `supabase/recordatorios_dot_spotify.sql` depende de
+`spotify_family.sql` y de la integración Dot de Recordatorios instalada.
+El mismo rol restringido consulta únicamente las mensualidades pendientes de
+Spotify del propietario vinculado. Erick revisa todas las aplicaciones en
+**Recordatorios → Compras con tarjeta de crédito → Propuestas de Dot**.
+Spotify Familiar ofrece un enlace a esa pantalla; Dot puede entrar desde
+cualquiera de los dos módulos.
+
+Un único borrador conserva referencia bancaria, cuenta, depositante, fecha,
+monto íntegro y los destinos. Por ejemplo, un depósito de $25 distribuido
+en $20 a Recordatorios y $5 a Spotify crea una recepción financiera de $20
+y aplicaciones de Spotify por $5 en la misma transacción. La propuesta
+conserva el monto íntegro de $25 y los identificadores de ambos resultados.
+Los $5 de Spotify quedan fuera del remanente de Recordatorios. Si todo el
+depósito va a Spotify, se conserva la propuesta aprobada con sus aplicaciones
+sin crear una recepción de importe cero. El importe no destinado a Spotify
+se mantiene en la recepción de Recordatorios, incluido su posible remanente.
+
+El módulo Spotify admite un pago parcial y aplica la cuota vigente a las
+mensualidades históricas. Dot usa el importe explícito indicado por Erick y
+completa la primera mensualidad pendiente antes de avanzar, saltando los
+meses ya cubiertos y sin superar el saldo de cada cuota. La consulta
+incluye únicamente mensualidades vencidas o del mes corriente de miembros
+activos. Si el importe supera el saldo total actual o la primera mensualidad
+solicitada ya cambió, el servidor devuelve una revisión bloqueada. Erick
+debe corregir el destino antes de aprobar. Si cambia una cobertura entre
+revisión y aprobación, el servidor exige una nueva confirmación.
+
+Las aplicaciones de Spotify reutilizan los registros por miembro y mes de
+Spotify. Al completar un pago parcial se conserva el importe acumulado y
+las notas existentes, y se añade la referencia del depósito. La fecha y
+medio corresponden a la última aportación, como en el flujo manual. La
+propuesta guarda el importe previo, aplicado y final por cuota, junto con
+su identificador. Las correcciones y eliminaciones manuales de Spotify
+conservan las reglas existentes; la referencia aprobada no vuelve a
+consumirse. El bloqueo de las tablas Spotify durante la aprobación protege
+la validación y escritura de la operación. El formulario manual mantiene su
+mecanismo actual de upsert con los saldos cargados en el navegador, por lo
+que una pestaña manual desactualizada debe recargarse antes de guardar un
+pago después de una aprobación de Dot. No se revocaron sus permisos.
+
+La identidad de depósito sigue siendo única por propietario, cuenta y
+referencia. Las coincidencias con recepciones anteriores, sus porciones y
+pagos Spotify en la misma fecha requieren revisión; una coincidencia
+manual no prueba por sí sola que sea el mismo depósito. Para depósitos
+mixtos, la opción de vincular un movimiento manual individual queda
+bloqueada porque una sola fila no representa las dos aplicaciones.
+El propietario puede rechazar el borrador o confirmar explícitamente que es
+otro depósito. Las versiones anteriores del revisor no pueden modificar,
+aprobar o vincular propuestas con destinos Spotify.
+
+### Entrada compacta de Dot
+
+Consultá obligaciones para identificar los UUID de compras, participantes,
+cuentas y miembros de Spotify. La sección **Identificadores para entrada
+compacta** muestra los datos necesarios. Prepará el depósito íntegro en un
+único objeto, por ejemplo:
+
+```json
+{
+  "reference": "REFERENCIA_BANCARIA_REAL",
+  "email_message_id": "ID_GMAIL",
+  "p_account_id": "UUID_CUENTA",
+  "p_payer_name": "Depositante",
+  "p_amount": 25,
+  "p_received_at": "2026-12-23",
+  "p_notes": "",
+  "p_targets": [
+    {"case_id":"UUID_CASO","purchase_id":"UUID_COMPRA","participant_id":"UUID_PARTICIPANTE","amount":20}
+  ],
+  "p_spotify_targets": [
+    {"member_id":"UUID_MIEMBRO","billing_month":"2026-12","amount":5}
+  ]
+}
+```
+
+Usá arreglos vacíos cuando un módulo no reciba aplicaciones. Para Spotify,
+`billing_month` identifica la primera mensualidad pendiente que se pretende
+cubrir y `amount` el importe total destinado a ese miembro. El servidor
+elige el reparto exacto por cuota. Enviá el objeto con **Enviar depósito
+completo a Erick**. Dot solo puede crear el borrador. Erick puede corregir,
+revisar la propuesta vigente, rechazar o aprobar todo junto.
+
+### Pruebas y publicación
+
+Reutilizar los binarios del ensayo local de Auth, PostgREST y PostgreSQL:
+```bash
+bash supabase/tests/recordatorios-dot/test-local.sh --spotify
+```
+El ensayo usa exclusivamente una base nueva descartable en loopback,
+sin crear otro proyecto alojado. Incluye pago exclusivo Spotify, depósito
+mixto, cuota ya pagada, pago parcial, rechazo, reintento, revisión de saldo
+cambiado, corrección de borrador, permisos negativos y rollback de una
+aprobación si falla el registro Spotify después de preparar Recordatorios.
+
+Tras autorización de Erick, aplicar únicamente
+`supabase/recordatorios_dot_spotify.sql` en el proyecto del portal con
+Spotify y Recordatorios Dot ya instalados. No crear cuentas ni cambiar el
+Auth Hook. Publicar el frontend actualizado mediante el flujo habitual.
+La migración no concede escrituras directas sobre las tablas Spotify al
+rol Dot; puede activarse con la cuenta restringida existente. Queda
+pendiente el ensayo funcional conjunto en el navegador y chat de Dot
+para medir la nueva captura, confirmar los datos que detecta en Gmail
+y revisar ambos resultados en el portal.

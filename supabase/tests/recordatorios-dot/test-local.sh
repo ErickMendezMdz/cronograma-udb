@@ -70,6 +70,14 @@ bash "$repo/supabase/release/preparar_migracion_pausada.sh" --editor > "$scratch
 psql_local -f "$scratch/manual.sql"
 psql_local -f "$repo/supabase/release/recordatorios_reanudar_rpc.sql"
 psql_local -f "$repo/supabase/recordatorios_dot.sql"
+if [[ ${1:-} == "--spotify" ]]; then
+  psql_local -f "$repo/supabase/spotify_family.sql"
+  psql_local -f "$repo/supabase/pretty_salon.sql"
+  psql_local -f "$repo/supabase/pretty_salon_settlements.sql"
+  psql_local -f "$repo/supabase/pretty_salon_dot.sql"
+  psql_local -f "$repo/supabase/pretty_salon_dot_estado.sql"
+  psql_local -f "$repo/supabase/recordatorios_dot_spotify.sql"
+fi
 "$AUTH_BIN" serve > "$scratch/auth.log" 2>&1 & auth_pid=$!
 PGRST_DB_URI="postgres://authenticator@127.0.0.1:$pg_port/dot_probe?sslmode=disable" PGRST_DB_SCHEMAS=public PGRST_DB_ANON_ROLE=anon PGRST_JWT_SECRET="$jwt_secret" PGRST_SERVER_HOST=127.0.0.1 PGRST_SERVER_PORT="$rest_port" "$POSTGREST_BIN" > "$scratch/rest.log" 2>&1 & rest_pid=$!
 for port in "$auth_port" "$rest_port"; do
@@ -80,9 +88,22 @@ node -e 'const fs=require("node:fs");const [dir,auth,rest,secret]=process.argv.s
 node "$script_dir/test-auth.mjs" create "$scratch"
 node "$script_dir/test-auth.mjs" fixtures "$scratch" > "$scratch/fixtures.sql"
 psql_local -f "$scratch/fixtures.sql"
+if [[ ${1:-} == "--spotify" ]]; then
+  node "$script_dir/test-spotify.mjs" fixtures "$scratch" > "$scratch/spotify.sql"
+  psql_local -f "$scratch/spotify.sql"
+fi
 psql_local -c "notify pgrst,'reload schema'"
 sleep 1
 node "$script_dir/test-auth.mjs" login "$scratch"
+if [[ ${1:-} == "--spotify" ]]; then
+  node "$script_dir/test-spotify.mjs" exercise "$scratch"
+  [[ $(psql_local -At -c "select count(*) from reminder_dot_private.proposals where status='approved'") == 3 ]]
+  [[ $(psql_local -At -c "select count(*) from public.reminder_payment_receipts") == 1 ]]
+  [[ $(psql_local -At -c "select bool_and(amount=20) from public.reminder_payment_receipts") == t ]]
+  [[ $(psql_local -At -c "select count(*) from public.reminder_card_applications") == 0 ]]
+  echo 'Tres depósitos aprobados, una recepción de $20 y ninguna cobertura a TC.'
+  exit 0
+fi
 node "$script_dir/test-auth.mjs" resume "$scratch"
 [[ $(psql_local -At -c 'select count(*) from public.reminder_payment_receipts') == 2 ]]
 [[ $(psql_local -At -c 'select count(*) from public.reminder_obligation_applications') == 2 ]]
