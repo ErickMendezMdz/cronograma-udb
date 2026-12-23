@@ -97,10 +97,13 @@ psql_local -At -f "$script_dir/recordatorios_exportar_fotografia.sql" > "$scratc
 cmp "$scratch/blocked.json" "$scratch/after-failure.json"
 psql_local -c 'drop trigger fixture_fail_card on public.reminder_card_applications'
 echo 'Fallo intermedio: ninguna aplicación, operación ni fuente cambió.'
-psql_local -At -f "$script_dir/recordatorios_persistencia_selectiva.sql" > "$scratch/first.txt"
+psql_local -At -f "$script_dir/recordatorios_persistencia_selectiva.sql" > "$scratch/first.log" 2>&1
+sed -n 's/^.*SELECTIVE_RESULT|//p' "$scratch/first.log" > "$scratch/first.txt"
+psql_local -At -f "$script_dir/recordatorios_verificar_selectiva.sql" > "$scratch/verified.txt"
 cat "$scratch/first.txt"
 psql_local -At -f "$script_dir/recordatorios_exportar_fotografia.sql" > "$scratch/after-first.json"
-psql_local -At -f "$script_dir/recordatorios_persistencia_selectiva.sql" > "$scratch/second.txt"
+psql_local -At -f "$script_dir/recordatorios_persistencia_selectiva.sql" > "$scratch/second.log" 2>&1
+sed -n 's/^.*SELECTIVE_RESULT|//p' "$scratch/second.log" > "$scratch/second.txt"
 cat "$scratch/second.txt"
 psql_local -At -f "$script_dir/recordatorios_exportar_fotografia.sql" > "$scratch/after-second.json"
 cmp "$scratch/after-first.json" "$scratch/after-second.json"
@@ -117,6 +120,11 @@ assert.equal(totals(first).aplicaciones_nuevas,3); assert.equal(totals(first).co
 assert.equal(totals(second).ya_reconstruidos,2); assert.equal(totals(second).reconstruidos,0);
 assert.equal(totals(second).aplicaciones_nuevas,0); assert.equal(totals(second).coberturas_tc_nuevas,0);
 assert.equal(totals(second).pendientes,4);
+const verified=totals(result('verified.txt'));
+assert.equal(verified.reconstruidos_verificados,2); assert.equal(verified.pendientes,4);
+assert.equal(verified.aptos_sin_reconstruir,0); assert.equal(verified.previos_incompatibles,0);
+assert.equal(verified.aplicaciones_historicas,3); assert.equal(verified.coberturas_tc_historicas,3); assert.equal(verified.recepciones,0);
+assert.equal(verified.fuentes_originales_intactas,true); assert.equal(verified.diferencias_casos_reconstruidos_centavos,0);
 const {data:before}=read('blocked.json'); const {data:after}=read('after-first.json');
 for(const key of Object.keys(before).filter(k=>k!=='newFinancialCounts')) assert.deepEqual(after[key],before[key]);
 assert.deepEqual(after.newFinancialCounts,{receipts:0,operations:2,applications:3,cardApplications:3,legacyOperations:0});

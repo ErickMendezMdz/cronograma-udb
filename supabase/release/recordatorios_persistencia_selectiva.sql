@@ -1,32 +1,38 @@
 -- SQL Editor: persistencia selectiva después de las diez migraciones, con escrituras pausadas.
--- Una transacción completa; solo datos derivados, sin depósitos, abonos ni cambios de fuentes.
+-- Una única sentencia DO: PostgreSQL ejecuta todo atómicamente incluso si el editor separa sentencias.
+-- Solo datos derivados, sin depósitos, abonos ni cambios de fuentes.
 -- La sección WITH reproduce recordatorios_conciliacion_lectura.sql, salvo su aviso de esquema nuevo.
-begin;
-set local lock_timeout = '10s';
+do $selective$
+declare
+ pause_role text; pause_table record; pause_function record;
+ plan record; op uuid; audit jsonb; report_row record; original_digest text;
+begin
+ set local lock_timeout = '10s';
 lock table public.reminder_credit_cards,public.reminder_savings_accounts,public.reminder_shared_cases,
  public.reminder_case_participants,public.reminder_shared_purchases,public.reminder_purchase_shares,
  public.reminder_shared_payments,public.reminder_fund_allocations,public.reminder_financial_operations,
  public.reminder_payment_receipts,public.reminder_obligation_applications,public.reminder_card_applications in access exclusive mode;
 -- Si hay un permiso de escritura directo o una RPC mutante accesible, falla.
-do $$
-declare role_name text; t record; f record;
-begin
- for role_name in select unnest(array['anon','authenticated']) loop
-  for t in select oid,relname from pg_class where relnamespace='public'::regnamespace and relkind='r' and relname like 'reminder\_%' escape '\' loop
-   if has_table_privilege(role_name,t.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
-      or has_any_column_privilege(role_name,t.oid,'INSERT,UPDATE') then
-    raise exception 'Escritura directa aún permitida: % %',role_name,t.relname;
+ for pause_role in select unnest(array['anon','authenticated']) loop
+  for pause_table in select oid,relname from pg_class where relnamespace='public'::regnamespace and relkind='r' and relname like 'reminder\_%' escape '\' loop
+   if has_table_privilege(pause_role,pause_table.oid,'INSERT,UPDATE,DELETE,TRUNCATE')
+      or has_any_column_privilege(pause_role,pause_table.oid,'INSERT,UPDATE') then
+    raise exception 'Escritura directa aún permitida: % %',pause_role,pause_table.relname;
    end if;
   end loop;
-  for f in select oid,proname from pg_proc where pronamespace='public'::regnamespace and proname in (
+  for pause_function in select oid,proname from pg_proc where pronamespace='public'::regnamespace and proname in (
     'reminder_create_payment','reminder_update_payment','reminder_delete_payment','reminder_create_allocation','reminder_update_allocation',
     'reminder_delete_allocation','reminder_confirm_receipt','reminder_confirm_distribution','reminder_pay_card','reminder_reverse_application',
     'reminder_direct_participant_payment','reminder_manage_setup') loop
-   if has_function_privilege(role_name,f.oid,'EXECUTE') then raise exception 'RPC aún permitida: % %',role_name,f.proname; end if;
+   if has_function_privilege(pause_role,pause_function.oid,'EXECUTE') then raise exception 'RPC aún permitida: % %',pause_role,pause_function.proname; end if;
   end loop;
  end loop;
-end $$;
 
+-- Limpiar únicamente objetos temporales de un intento anterior en la misma sesión.
+drop view if exists pg_temp.selective_source_digest;
+drop table if exists pg_temp.selective_original_digest;
+drop table if exists pg_temp.selective_plan;
+drop table if exists pg_temp.selective_report;
 create temp view selective_source_digest as
 select encode(sha256(convert_to(jsonb_build_array(
  (select jsonb_agg(to_jsonb(t) order by id) from public.reminder_credit_cards t),
@@ -39,7 +45,7 @@ select encode(sha256(convert_to(jsonb_build_array(
  (select jsonb_agg(to_jsonb(t) order by id) from public.reminder_fund_allocations t),
  (select jsonb_agg(to_jsonb(t) order by id) from public.reminder_payment_receipts t)
 )::text,'UTF8')),'hex') as digest;
-create temp table selective_original_digest on commit drop as select digest from selective_source_digest;
+select digest into strict original_digest from selective_source_digest;
 create temp table selective_plan on commit drop as
 with
 cases as (select id, owner_id, case_type from public.reminder_shared_cases),
@@ -178,13 +184,10 @@ where status='ya_reconstruido' and (jsonb_array_length(reasons)>0
  or exists(select 1 from public.reminder_card_applications a where a.case_id=s.case_id and a.origin='confirmed'));
 
 -- No se inserta ninguna operación para pendientes, casos sin fuentes o ya reconstruidos.
-do $$
-declare plan record; op uuid; audit jsonb;
-begin
  for plan in select * from selective_plan where status='apto' order by owner_id,case_id loop
   op:=gen_random_uuid();
   -- Auditoría compatible con las protecciones existentes; el orden de fuentes es reconstruido.
-  select jsonb_build_array(jsonb_build_object('caseId',plan.case_id,'sourceOrder','fecha ascendente e ID; atribución histórica reconstruida',
+  select jsonb_build_array(jsonb_build_object('caseId',plan.case_id,'sourceDigest',original_digest,'sourceOrder','fecha ascendente e ID; atribución histórica reconstruida',
    'credits',coalesce((select jsonb_agg(jsonb_build_object('paymentId',p.id,'participantId',p.participant_id,'creditPendingCents',0,
       'fundsPendingCents',(p.amount-coalesce((select sum(f.amount) from public.reminder_fund_allocations f where f.payment_id=p.id),0))*100) order by p.id)
      from public.reminder_shared_payments p where p.case_id=plan.case_id),'[]'::jsonb), 'cardExcess','[]'::jsonb)) into audit;
@@ -199,7 +202,7 @@ begin
   update selective_plan set operation_id=op,status='reconstruido' where case_id=plan.case_id;
  end loop;
  -- Comprobar todas las fuentes originales y cada obligación de los casos recién reconstruidos.
- if (select digest from selective_source_digest) is distinct from (select digest from selective_original_digest) then
+ if (select digest from selective_source_digest) is distinct from original_digest then
   raise exception 'Cambió una fuente original o recepción: se revierte la reconstrucción';
  end if;
  if exists(select 1 from selective_plan s join public.reminder_shared_payments p on p.case_id=s.case_id where s.status='reconstruido'
@@ -219,11 +222,8 @@ begin
   or jsonb_array_length(s.card_applications)<>(select count(*) from public.reminder_card_applications a where a.owner_id=s.owner_id and a.operation_id=s.operation_id))) then
   raise exception 'Conteo de aplicaciones distinto: se revierte la reconstrucción';
  end if;
-end $$;
--- Una sola salida, acotada a identificadores internos y conteos, sin datos personales.
--- Conservar solo el informe temporal para que el último SELECT del SQL Editor devuelva el resultado ya confirmado.
-drop table if exists pg_temp.selective_report;
-create temp table selective_report on commit preserve rows as
+-- Emitir el informe dentro de la misma transacción. La consulta separada verifica el estado confirmado.
+create temp table selective_report on commit drop as
 select 'resumen' tipo,jsonb_build_object('casos',count(*),'reconstruidos',count(*) filter(where status='reconstruido'),
  'ya_reconstruidos',count(*) filter(where status='ya_reconstruido'),'pendientes',count(*) filter(where status='pendiente'),
  'aptos_sin_movimientos',count(*) filter(where status='apto_sin_movimientos'),
@@ -231,6 +231,8 @@ select 'resumen' tipo,jsonb_build_object('casos',count(*),'reconstruidos',count(
  'coberturas_tc_nuevas',coalesce(sum(jsonb_array_length(card_applications)) filter(where status='reconstruido'),0),
  'fuentes_originales_intactas',true,'diferencias_casos_reconstruidos_centavos',0) detalle from selective_plan
 union all select 'caso',jsonb_build_object('case_id',case_id,'estado',status,'motivos',reasons,'obligaciones',jsonb_array_length(quotas)) from selective_plan;
-drop view selective_source_digest;
-commit;
-select tipo,detalle from pg_temp.selective_report order by case when tipo='resumen' then 0 else 1 end, detalle->>'case_id';
+for report_row in select tipo,detalle from pg_temp.selective_report order by case when tipo='resumen' then 0 else 1 end, detalle->>'case_id' loop
+ raise notice 'SELECTIVE_RESULT|%|%',report_row.tipo,report_row.detalle;
+end loop;
+drop view pg_temp.selective_source_digest;
+end $selective$;
