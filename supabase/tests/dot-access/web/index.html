@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Dot · Prueba de acceso</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./supabase.js"></script>
+  <script defer src="./config.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">Entorno aislado · Datos ficticios</p>
+      <h1>Dot · Prueba de acceso</h1>
+      <p>Consultá una cuota y prepará una propuesta pendiente de aprobación.</p>
+    </header>
+    <section id="login-panel" class="panel">
+      <h2>Iniciar sesión</h2>
+      <form id="login-form">
+        <label for="email">Correo de prueba</label>
+        <input id="email" type="email" autocomplete="username" value="dot-probe@example.com" readonly required>
+        <label for="password">Contraseña</label>
+        <input id="password" type="password" autocomplete="current-password" required>
+        <button type="submit" id="login-button">Entrar</button>
+      </form>
+    </section>
+    <section id="session-panel" class="panel" hidden>
+      <div class="row"><h2>Sesión de Dot</h2><span class="badge">Acceso restringido</span></div>
+      <p id="session-state" role="status"></p>
+      <div class="actions">
+        <button id="refresh-session" type="button" class="secondary">Renovar sesión</button>
+        <button id="logout" type="button" class="secondary">Cerrar sesión</button>
+      </div>
+      <hr>
+      <h2>Cuota ficticia</h2>
+      <button id="consult" type="button">Consultar cuota</button>
+      <div id="obligations" hidden>
+        <label for="obligation">Obligación</label>
+        <select id="obligation"></select>
+        <p id="balance"></p>
+      </div>
+      <hr>
+      <h2>Preparar borrador</h2>
+      <form id="draft-form">
+        <label for="reference">Referencia ficticia</label>
+        <input id="reference" maxlength="100" value="FICTICIO-001" required>
+        <label for="amount">Importe (USD)</label>
+        <input id="amount" type="number" min="0.01" step="0.01" value="25.00" required>
+        <button id="draft-button" type="submit" disabled>Preparar borrador</button>
+      </form>
+      <div id="result" class="result" hidden>
+        <p id="draft-status" role="status"></p>
+        <p id="draft-id" class="identifier"></p>
+      </div>
+      <p class="note">La aprobación corresponde al propietario de prueba.</p>
+    </section>
+    <p id="message" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

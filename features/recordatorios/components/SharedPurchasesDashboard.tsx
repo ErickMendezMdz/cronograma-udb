@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnerProposals } from "./DotProposals";
 import { useMemo, useState } from "react";
 import { DistributedPaymentsPanel } from "@/features/recordatorios/components/DistributedPaymentsPanel";
 import type { NewPaymentInput } from "@/features/recordatorios/types";
@@ -15,6 +16,7 @@ import { getPersonBalances } from "@/features/recordatorios/personBalances";
 import { caseTotals, formatDate, formatMoney, getParticipantBalances } from "@/features/recordatorios/utils";
 
 export function SharedPurchasesDashboard() {
+  const [proposals, setProposals] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const data = useSharedPurchases(selectedId);
   const [creating, setCreating] = useState<"shared" | "installment" | null>(null);
@@ -47,6 +49,8 @@ export function SharedPurchasesDashboard() {
     return data.createPayment(input);
   };
 
+  if (proposals) return <OwnerProposals client={data.supabase} cases={data.cases} accounts={data.accounts} reload={data.reload} onClose={() => setProposals(false)} />;
+
   if (manual && data.userId) return <DistributedPaymentsPanel supabase={data.supabase} ownerId={data.userId} cases={data.cases} accounts={data.accounts} initial={manual.initial} initialCaseId={manual.caseId} reload={data.reload} onClose={() => setManual(null)} />;
 
   if (selected) {
@@ -62,7 +66,7 @@ export function SharedPurchasesDashboard() {
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-400"><span>{data.email ? `Sesión: ${data.email}` : "Compras compartidas"}</span><Button onClick={data.logout} variant="secondary">Salir</Button></div>
-      <div className="mt-6 flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm font-semibold text-emerald-300">Control compartido</p><h1 className="mt-1 text-3xl font-semibold text-slate-100">Qué me deben y cuándo pueden pagar</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Las compras compartidas normales y las compras a tasa cero conservan procesos separados.</p></div><div className="flex flex-wrap gap-2"><Button onClick={() => setManual({})}>Recepciones y aportes distribuidos</Button><Button onClick={() => { setView("cases"); setCreating("shared"); }}>+ Compra compartida</Button><Button variant="secondary" onClick={() => { setView("cases"); setCreating("installment"); }}>+ Compra a tasa cero</Button></div></div>
+      <div className="mt-6 flex flex-wrap items-start justify-between gap-4"><div><p className="text-sm font-semibold text-emerald-300">Control compartido</p><h1 className="mt-1 text-3xl font-semibold text-slate-100">Qué me deben y cuándo pueden pagar</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Las compras compartidas normales y las compras a tasa cero conservan procesos separados.</p></div><div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setProposals(true)}>Propuestas de Dot</Button><Button onClick={() => setManual({})}>Recepciones y aportes distribuidos</Button><Button onClick={() => { setView("cases"); setCreating("shared"); }}>+ Compra compartida</Button><Button variant="secondary" onClick={() => { setView("cases"); setCreating("installment"); }}>+ Compra a tasa cero</Button></div></div>
 
       <section className="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[['Total pendiente de recoger', formatMoney(global.pending)], ['Personas con saldo', people.filter((person) => person.pending > 0).length], ['Saldos vencidos', global.overdue], ['Aportes sin destinar', formatMoney(global.unallocated)]].map(([label, value]) => <article key={String(label)} className="rounded-2xl border border-slate-700 bg-slate-900/70 p-4"><p className="text-sm text-slate-400">{label}</p><p className="mt-2 text-2xl font-semibold text-slate-100">{value}</p></article>)}

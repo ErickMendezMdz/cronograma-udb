@@ -520,3 +520,33 @@ test("recarga inicial usa sumas y abre historial heredado solo del caso elegido"
   assert.equal(caseTotals(detail.data.cases[0]).pending, 50);
   assert.equal(getPersonBalances(detail.data.cases, "2020-01-31")[0].pending, 50);
 });
+
+test("Dot: lectura restringida usa el cálculo por cuota del portal y el envío conserva la referencia", async () => {
+  const { loadDotObligations, submitDotProposal } = await import("../services/dotService.ts");
+  const requests = [];
+  const snapshot = {
+    accounts: [{ id: "account-1", name: "Cuenta ficticia", active: true }],
+    cases: [{ id: "case-1", title: "Caso ficticio", case_type: "installment", status: "active", created_at: "2026-01-01" }],
+    participants: [{ id: "person-1", case_id: "case-1", name: "Ana ficticia" }],
+    purchases: [{ id: "purchase-1", case_id: "case-1", description: "Compra ficticia", amount: 100, purchase_date: "2026-01-01", first_installment_date: "2026-01-01", installment_count: 2 }],
+    shares: [{ id: "share-1", purchase_id: "purchase-1", participant_id: "person-1", amount: 100 }],
+    financial: { legacy_paid: [], coverage: [{ case_id: "case-1", purchase_id: "purchase-1", participant_id: "person-1", installment_number: 1, received_cents: 2500, historical_received_cents: 0 }] },
+  };
+  const client = {
+    async rpc(name, args) {
+      requests.push({ name, args });
+      if (name === "reminder_dot_snapshot") return { data: snapshot, error: null };
+      return { data: { proposal_id: "proposal-1", status: "pending" }, error: null };
+    },
+  };
+  const data = await loadDotObligations(client);
+  assert.deepEqual(getInstallmentCoverage(data.cases[0]).map(row => row.participantCoverage["person-1"].pendingCents), [2500, 5000]);
+  assert.equal(data.accounts[0].name, "Cuenta ficticia");
+  const request = { p_account_id: "account-1", p_payer_name: "Otra persona", p_amount: 25,
+    p_received_at: "2026-01-01", p_notes: "", p_targets: [{ case_id: "case-1", purchase_id: "purchase-1", participant_id: "person-1", amount: 25 }] };
+  await submitDotProposal(client, "FICTICIO-001", "mensaje-ficticio", request);
+  await submitDotProposal(client, "FICTICIO-001", "mensaje-ficticio", request);
+  assert.deepEqual(requests[1], requests[2]);
+  assert.equal(requests[1].name, "reminder_dot_submit");
+  assert.equal(requests[1].args.p_reference, "FICTICIO-001");
+});

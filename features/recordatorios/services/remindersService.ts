@@ -49,7 +49,22 @@ export async function loadReminderData(
     .find((result) => result.error)?.error;
   if (error) return { data: null, error };
 
-  const cards: CreditCard[] = ((cardsResult.data ?? []) as Row[]).map((row) => ({
+  return { data: assembleReminderData({
+    cards: cardsResult.data, accounts: accountsResult.data, cases: casesResult.data,
+    participants: participantsResult.data, purchases: purchasesResult.data, shares: sharesResult.data,
+    payments: paymentsResult.data, allocations: allocationsResult.data, financial: financialResult.data,
+  }, includeFinancial, historyCaseId), error: null };
+}
+
+export type ReminderDataRows = {
+  cards: Row[] | null; accounts: Row[] | null; cases: Row[] | null; participants: Row[] | null;
+  purchases: Row[] | null; shares: Row[] | null; payments: Row[] | null; allocations: Row[] | null;
+  financial: { legacy_paid?: Row[]; legacy_destinations?: Row[]; coverage?: FinancialCoverage[];
+    managed?: ManagedBalance[]; issues?: FinancialIssue[] } | null;
+};
+
+export function assembleReminderData(rows: ReminderDataRows, includeFinancial = true, historyCaseId: string | null = null) {
+  const cards: CreditCard[] = ((rows.cards ?? []) as Row[]).map((row) => ({
     id: String(row.id),
     name: String(row.name),
     bank: String(row.bank ?? ""),
@@ -57,26 +72,26 @@ export async function loadReminderData(
     dueDay: asNumber(row.due_day),
     active: Boolean(row.active),
   }));
-  const accounts: SavingsAccount[] = ((accountsResult.data ?? []) as Row[]).map((row) => ({
+  const accounts: SavingsAccount[] = ((rows.accounts ?? []) as Row[]).map((row) => ({
     id: String(row.id),
     name: String(row.name),
     bank: String(row.bank ?? ""),
     accountType: (row.account_type ?? "savings") as SavingsAccount["accountType"],
     active: Boolean(row.active),
   }));
-  const participants: Array<SharedParticipant & { caseId: string }> = ((participantsResult.data ?? []) as Row[]).map((row) => ({
+  const participants: Array<SharedParticipant & { caseId: string }> = ((rows.participants ?? []) as Row[]).map((row) => ({
     id: String(row.id),
     caseId: String(row.case_id),
     name: String(row.name),
     isOwner: Boolean(row.is_owner),
   }));
-  const shares: Array<PurchaseShare & { purchaseId: string }> = ((sharesResult.data ?? []) as Row[]).map((row) => ({
+  const shares: Array<PurchaseShare & { purchaseId: string }> = ((rows.shares ?? []) as Row[]).map((row) => ({
     id: String(row.id),
     purchaseId: String(row.purchase_id),
     participantId: String(row.participant_id),
     amount: asNumber(row.amount),
   }));
-  const purchases: Array<SharedPurchase & { caseId: string }> = ((purchasesResult.data ?? []) as Row[]).map((row) => ({
+  const purchases: Array<SharedPurchase & { caseId: string }> = ((rows.purchases ?? []) as Row[]).map((row) => ({
     id: String(row.id),
     caseId: String(row.case_id),
     description: String(row.description),
@@ -89,7 +104,7 @@ export async function loadReminderData(
     firstInstallmentDate: String(row.first_installment_date ?? row.first_opportunity),
     shares: shares.filter((share) => share.purchaseId === String(row.id)),
   }));
-  const payments: Array<SharedPayment & { caseId: string }> = ((paymentsResult.data ?? []) as Row[]).filter((row) => !includeFinancial || !row.operation_id).map((row) => ({
+  const payments: Array<SharedPayment & { caseId: string }> = ((rows.payments ?? []) as Row[]).filter((row) => !includeFinancial || !row.operation_id).map((row) => ({
     id: String(row.id),
     caseId: String(row.case_id),
     participantId: String(row.participant_id),
@@ -101,7 +116,7 @@ export async function loadReminderData(
     cardId: row.card_id ? String(row.card_id) : null,
     notes: String(row.notes ?? ""),
   }));
-  const allocations: Array<FundAllocation & { caseId: string }> = ((allocationsResult.data ?? []) as Row[]).filter((row) => !includeFinancial || !row.operation_id).map((row) => ({
+  const allocations: Array<FundAllocation & { caseId: string }> = ((rows.allocations ?? []) as Row[]).filter((row) => !includeFinancial || !row.operation_id).map((row) => ({
     id: String(row.id),
     caseId: String(row.case_id),
     paymentId: String(row.payment_id),
@@ -115,19 +130,19 @@ export async function loadReminderData(
   // The portal only fetches individual legacy movements when a case is opened.
   // Other cases use grouped legacy amounts for the existing balance calculation.
   if (includeFinancial) {
-    for (const row of (financialResult.data?.legacy_paid ?? []) as Row[]) {
+    for (const row of (rows.financial?.legacy_paid ?? []) as Row[]) {
       if (row.case_id === historyCaseId) continue;
       payments.push({ id: `summary-${row.case_id}-${row.participant_id}`, caseId: String(row.case_id),
         participantId: String(row.participant_id), amount: asNumber(row.amount), paidAt: "", method: "", route: "account", accountId: null, cardId: null, notes: "" });
     }
-    for (const [index, row] of ((financialResult.data?.legacy_destinations ?? []) as Row[]).entries()) {
+    for (const [index, row] of ((rows.financial?.legacy_destinations ?? []) as Row[]).entries()) {
       if (row.case_id === historyCaseId) continue;
       allocations.push({ id: `summary-allocation-${index}`, caseId: String(row.case_id),
         paymentId: `summary-${row.case_id}-${row.participant_id}`, amount: asNumber(row.amount), allocatedAt: "",
         destinationType: row.destination_type as FundAllocation["destinationType"], cardId: row.card_id ? String(row.card_id) : null, accountId: null, notes: "" });
     }
   }
-  const cases: SharedCase[] = ((casesResult.data ?? []) as Row[]).map((row) => ({
+  const cases: SharedCase[] = ((rows.cases ?? []) as Row[]).map((row) => ({
     id: String(row.id),
     caseType: (row.case_type ?? "shared") as SharedCase["caseType"],
     title: String(row.title),
@@ -138,12 +153,12 @@ export async function loadReminderData(
     purchases: purchases.filter((item) => item.caseId === String(row.id)),
     payments: payments.filter((item) => item.caseId === String(row.id)),
     allocations: allocations.filter((item) => item.caseId === String(row.id)),
-    coverage: (financialResult.data?.coverage ?? []).filter((item: FinancialCoverage) => item.case_id === String(row.id)),
-    managed: (financialResult.data?.managed ?? []).filter((item: ManagedBalance) => item.case_id === String(row.id)),
-    financialIssues: (financialResult.data?.issues ?? []).filter((item: FinancialIssue) => item.case_id === String(row.id)),
+    coverage: (rows.financial?.coverage ?? []).filter((item: FinancialCoverage) => item.case_id === String(row.id)),
+    managed: (rows.financial?.managed ?? []).filter((item: ManagedBalance) => item.case_id === String(row.id)),
+    financialIssues: (rows.financial?.issues ?? []).filter((item: FinancialIssue) => item.case_id === String(row.id)),
   }));
 
-  return { data: { cards, accounts, cases }, error: null };
+  return { cards, accounts, cases };
 }
 
 async function manageSetup(supabase: SupabaseClient, ownerId: string, action: string, data: object) {

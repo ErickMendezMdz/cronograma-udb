@@ -1,5 +1,7 @@
 "use client";
 
+import { DotDashboard } from "./DotProposals";
+import { useDotSession } from "../hooks/useDotSession";
 import { useState } from "react";
 import { LoansDashboard } from "@/features/prestamos/components/LoansDashboard";
 import { SharedPurchasesDashboard } from "@/features/recordatorios/components/SharedPurchasesDashboard";
@@ -7,6 +9,10 @@ import type { ReminderSection } from "@/features/recordatorios/types";
 
 export function RemindersDashboard() {
   const [section, setSection] = useState<ReminderSection>("loans");
+
+  const { client, restricted } = useDotSession();
+  if (restricted === null) return <p>Cargando sesión...</p>;
+  if (restricted && client) return <DotDashboard client={client} />;
 
   return (
     <div>

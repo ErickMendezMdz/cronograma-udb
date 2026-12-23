@@ -7,7 +7,7 @@ import {
   getSupabaseBrowserClient,
   getSupabaseConfigError,
 } from "@/lib/supabaseClient";
-import { isSalonOnlyEmail } from "@/lib/moduleAccess";
+import { isDotSession, isSalonOnlyEmail } from "@/lib/moduleAccess";
 import { appModules, type AppModule } from "@/config/modules";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { Badge } from "@/components/ui/Badge";
@@ -71,6 +71,8 @@ export default function ModulosPage() {
         router.replace("/login");
         return;
       }
+
+      if (isDotSession(session)) { router.replace("/prestamos"); return; }
 
       const currentEmail = session.user.email ?? null;
       setEmail(currentEmail);
