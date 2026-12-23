@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/Button";
@@ -74,7 +75,7 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   const [filter, setFilter] = useState("");
   const action = useAction();
   return <div className="space-y-4">
-    <div className="flex justify-between gap-3"><h1 className="text-2xl font-semibold">Acceso de Dot</h1><Button variant="secondary" onClick={() => action.run(async () => { await client.auth.signOut(); router.replace("/login"); })}>Salir</Button></div>
+    <div className="flex justify-between gap-3"><h1 className="text-2xl font-semibold">Acceso de Dot</h1><Link className="underline" href="/pretty-escritorio">Pretty Salon</Link><Button variant="secondary" onClick={() => action.run(async () => { await client.auth.signOut(); router.replace("/login"); })}>Salir</Button></div>
     <section className={panel}>
       <h2 className="text-lg font-semibold">Obligaciones pendientes</h2>
       <Button disabled={action.busy} onClick={() => action.run(async () => setData(await loadDotObligations(client)))}>Consultar obligaciones</Button>

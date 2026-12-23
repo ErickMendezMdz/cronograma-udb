@@ -1,7 +1,7 @@
 "use client";
 
 import { DotDashboard } from "./DotProposals";
-import { useDotSession } from "../hooks/useDotSession";
+import { useDotSession } from "@/lib/useDotSession";
 import { useState } from "react";
 import { LoansDashboard } from "@/features/prestamos/components/LoansDashboard";
 import { SharedPurchasesDashboard } from "@/features/recordatorios/components/SharedPurchasesDashboard";
