@@ -5,6 +5,7 @@ import type {
   ParticipantBalance,
   SharedCase,
   SharedParticipant,
+  SharedPurchase,
 } from "@/features/recordatorios/types";
 
 export function localDateValue(date = new Date()) {
@@ -98,7 +99,7 @@ export function getInstallments(sharedCase: SharedCase): InstallmentRow[] {
         cardId: purchase.cardId,
         number: index + 1,
         total: installmentCents(Math.round(purchase.amount * 100), count, index) / 100,
-        dueDate: addMonths(purchase.firstInstallmentDate, index),
+        dueDate: addMonths(purchase.firstInstallmentDate ?? purchase.purchaseDate, index),
         participantAmounts,
       };
     });
@@ -187,8 +188,12 @@ export function getInstallmentCoverage(sharedCase: SharedCase): InstallmentCover
   });
 }
 
-export function getParticipantBalances(sharedCase: SharedCase): ParticipantBalance[] {
-  const today = localDateValue();
+export function purchaseOpportunities(purchase: SharedPurchase) {
+  return purchase.opportunities ?? [purchase.firstOpportunity, purchase.secondOpportunity]
+    .filter((date): date is string => Boolean(date));
+}
+
+export function getParticipantBalances(sharedCase: SharedCase, today = localDateValue()): ParticipantBalance[] {
   const installmentCoverage = getInstallmentCoverage(sharedCase);
 
   return [...sharedCase.participants]
@@ -206,10 +211,12 @@ export function getParticipantBalances(sharedCase: SharedCase): ParticipantBalan
     if (sharedCase.caseType === "shared") {
       const pendingPurchases = sharedCase.purchases.filter((purchase) =>
         (installmentCoverage.find((row) => row.purchaseId === purchase.id)?.participantCoverage[participant.id].pendingCents ?? 0) > 0);
-      const opportunities = pendingPurchases.flatMap((purchase) => [purchase.firstOpportunity, purchase.secondOpportunity]).filter(Boolean).sort();
-      const future = [...new Set(opportunities.filter((date) => date >= today))];
-      const overdue = pendingPurchases.some((purchase) => purchase.secondOpportunity < today);
-      return { ...participant, assigned, paid, pending, status: pending <= 0.005 ? "paid" : overdue ? "overdue" : paid > 0 ? "partial" : "pending", firstOpportunity: future[0] ?? pendingPurchases[0]?.secondOpportunity ?? null, secondOpportunity: future[1] ?? null };
+      const calendars = pendingPurchases.map(purchaseOpportunities);
+      const upcomingDates = [...new Set(calendars.flat().filter((date) => date >= today))].sort();
+      const overdueDate = calendars.map((dates) => dates.at(-1))
+        .filter((date): date is string => Boolean(date && date < today)).sort().at(-1) ?? null;
+      const status = pending <= 0.005 ? "paid" : overdueDate ? "overdue" : paid > 0 ? "partial" : "pending";
+      return { ...participant, assigned, paid, pending, status, upcomingDates, overdueDate };
     }
     const pendingInstallments = installmentCoverage.filter((installment) =>
       installment.participantCoverage[participant.id].pendingCents > 0
@@ -229,9 +236,8 @@ export function getParticipantBalances(sharedCase: SharedCase): ParticipantBalan
       paid,
       pending,
       status,
-      firstOpportunity:
-        futureOpportunities[0] ?? pendingInstallments[0]?.dueDate ?? null,
-      secondOpportunity: futureOpportunities[1] ?? null,
+      upcomingDates: futureOpportunities,
+      overdueDate: hasOverdueAmount ? pendingInstallments[0].dueDate : null,
     };
     });
 }

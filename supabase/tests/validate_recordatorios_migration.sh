@@ -89,5 +89,6 @@ if [[ ${RECONSTRUCTION_PREVIEW_ONLY:-0} != 1 ]]; then
   pg psql -X "${connection[@]}" -d "$database" -v ON_ERROR_STOP=1 -f "$script_dir/recordatorios_finanzas_test.sql"
   node "$script_dir/legacy_payment_concurrency_test.mjs" "$PG_BIN/psql" "$socket_dir" "$port" "$data_dir" card-reversal
   pg psql -X "${connection[@]}" -d "$database" -v ON_ERROR_STOP=1 -f "$script_dir/recordatorios_transicion_test.sql"
+  pg psql -X "${connection[@]}" -d "$database" -v ON_ERROR_STOP=1 -f "$script_dir/recordatorios_oportunidades_test.sql"
 fi
 echo 'Validación de la migración completada en el clúster descartable.'

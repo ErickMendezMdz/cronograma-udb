@@ -29,16 +29,35 @@ export type PurchaseShare = {
   amount: number;
 };
 
+export type PurchaseCalendar = {
+  dates: string[];
+  cutDate: string | null;
+  dueDate: string | null;
+  manualBankDates?: boolean;
+  manualDates?: boolean;
+};
+
+export type PreviewOpportunities = (
+  purchaseDate: string,
+  cardId: string | null,
+  purchaseId?: string,
+  bankDates?: Pick<PurchaseCalendar, "cutDate" | "dueDate">,
+) => Promise<PurchaseCalendar & { protected: boolean }>;
+
 export type SharedPurchase = {
   id: string;
   description: string;
   purchaseDate: string;
   amount: number;
-  firstOpportunity: string;
-  secondOpportunity: string;
+  firstOpportunity: string | null;
+  secondOpportunity: string | null;
+  opportunities: string[] | null;
+  estimatedCutDate: string | null;
+  estimatedDueDate: string | null;
+  calendarVersion: number;
   cardId: string | null;
   installmentCount: number;
-  firstInstallmentDate: string;
+  firstInstallmentDate: string | null;
   shares: PurchaseShare[];
 };
 
@@ -96,8 +115,8 @@ export type ParticipantBalance = SharedParticipant & {
   paid: number;
   pending: number;
   status: "pending" | "partial" | "paid" | "overdue";
-  firstOpportunity: string | null;
-  secondOpportunity: string | null;
+  upcomingDates: string[];
+  overdueDate: string | null;
 };
 
 export type NewCaseInput = {
@@ -114,8 +133,10 @@ export type NewPurchaseInput = {
   purchaseDate: string;
   amount: number;
   cardId: string | null;
-  firstOpportunity: string;
-  secondOpportunity: string;
+  firstOpportunity?: string;
+  secondOpportunity?: string;
+  calendar?: PurchaseCalendar;
+  calendarVersion?: number;
   installmentCount?: number;
   firstInstallmentDate?: string;
   participantAmounts?: Record<string, number>;

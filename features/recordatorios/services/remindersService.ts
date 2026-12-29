@@ -7,6 +7,7 @@ import type {
   NewCaseInput,
   NewPaymentInput,
   NewPurchaseInput,
+  PreviewOpportunities,
   UpdatePaymentInput,
   PurchaseShare,
   SavingsAccount,
@@ -97,11 +98,15 @@ export function assembleReminderData(rows: ReminderDataRows, includeFinancial = 
     description: String(row.description),
     purchaseDate: String(row.purchase_date),
     amount: asNumber(row.amount),
-    firstOpportunity: String(row.first_opportunity),
-    secondOpportunity: String(row.second_opportunity),
+    firstOpportunity: row.first_opportunity ? String(row.first_opportunity) : null,
+    secondOpportunity: row.second_opportunity ? String(row.second_opportunity) : null,
+    opportunities: Array.isArray(row.opportunities) ? row.opportunities.map(String) : null,
+    estimatedCutDate: row.estimated_cut_date ? String(row.estimated_cut_date) : null,
+    estimatedDueDate: row.estimated_due_date ? String(row.estimated_due_date) : null,
+    calendarVersion: asNumber(row.calendar_version),
     cardId: row.card_id ? String(row.card_id) : null,
     installmentCount: Math.max(1, asNumber(row.installment_count) || 1),
-    firstInstallmentDate: String(row.first_installment_date ?? row.first_opportunity),
+    firstInstallmentDate: row.first_installment_date ? String(row.first_installment_date) : null,
     shares: shares.filter((share) => share.purchaseId === String(row.id)),
   }));
   const payments: Array<SharedPayment & { caseId: string }> = ((rows.payments ?? []) as Row[]).filter((row) => !includeFinancial || !row.operation_id).map((row) => ({
@@ -159,6 +164,21 @@ export function assembleReminderData(rows: ReminderDataRows, includeFinancial = 
   }));
 
   return { cards, accounts, cases };
+}
+
+export async function previewOpportunities(
+  supabase: SupabaseClient,
+  ...[purchaseDate, cardId, purchaseId, bankDates]: Parameters<PreviewOpportunities>
+): ReturnType<PreviewOpportunities> {
+  const { data, error } = await supabase.rpc("reminder_preview_opportunities", {
+    p_purchase_date: purchaseDate,
+    p_card_id: cardId,
+    p_purchase_id: purchaseId ?? null,
+    p_cut_date: bankDates?.cutDate ?? null,
+    p_due_date: bankDates?.dueDate ?? null,
+  });
+  if (error) throw new Error(error.message);
+  return data;
 }
 
 async function manageSetup(supabase: SupabaseClient, ownerId: string, action: string, data: object) {

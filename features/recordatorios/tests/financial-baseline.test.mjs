@@ -573,3 +573,76 @@ test("Dot: entrada compacta envía un depósito mixto con una única referencia 
   assert.equal(calls[0].args.p_amount, 25);
   assert.throws(() => parseCompactDeposit(JSON.stringify({ ...input, owner_id: "ajeno" })));
 });
+
+test("cuatro oportunidades representan una sola deuda y conservan el saldo por persona", () => {
+  const dates = ["2027-01-15", "2027-01-30", "2027-02-15", "2027-02-28"];
+  const item = {
+    ...purchase("A", 100), purchaseDate: "2027-01-07", opportunities: dates,
+    firstOpportunity: null, secondOpportunity: null, firstInstallmentDate: null,
+    estimatedCutDate: "2027-02-06", estimatedDueDate: "2027-03-02",
+  };
+  const data = { ...sharedCase([item], [payment(40)]), caseType: "shared" };
+  const [row] = getInstallmentCoverage(data);
+  assert.equal(getInstallmentCoverage(data).length, 1);
+  assert.equal(row.dueDate, item.purchaseDate);
+  assert.equal(row.participantCoverage[participant.id].pendingCents, 6000);
+  assert.deepEqual(getParticipantBalances(data, "2027-01-15")[0].upcomingDates, dates);
+  assert.equal(getParticipantBalances(data, "2027-02-28")[0].status, "partial");
+  assert.equal(getParticipantBalances(data, "2027-03-01")[0].status, "overdue");
+  assert.equal(getPersonBalances([data], "2027-01-07")[0].currentPending, 60);
+  assert.equal(caseTotals(data).cardPaid, 0);
+  assert.equal(caseTotals(data).pending, 60);
+  assert.deepEqual(caseTotals({ ...data, purchases: [{ ...item, opportunities: ["2027-03-02"] }] }), caseTotals(data));
+  const paid = { ...data, payments: [payment(100)] };
+  assert.deepEqual(getParticipantBalances(paid, "2027-01-15")[0].upcomingDates, []);
+  assert.match(renderCaseDetail(paid), /Aporte completo/);
+  assert.doesNotMatch(renderCaseDetail(paid), /Puede pagar/);
+});
+
+test("una compra vencida no convierte en vencida una oportunidad futura de otra compra", () => {
+  const old = purchase("A", 50);
+  const next = { ...purchase("B", 50), purchaseDate: "2020-04-01", opportunities: ["2020-04-15", "2020-04-30"] };
+  const data = { ...sharedCase([next, old], []), caseType: "shared" };
+  const balance = getParticipantBalances(data, "2020-04-01")[0];
+  assert.equal(balance.overdueDate, "2020-03-15");
+  assert.deepEqual(balance.upcomingDates, next.opportunities);
+  const partial = getParticipantBalances({ ...data, payments: [payment(50)] }, "2020-04-01")[0];
+  assert.equal(partial.overdueDate, null);
+  assert.equal(partial.pending, 50);
+  assert.deepEqual(partial.upcomingDates, next.opportunities);
+});
+
+test("lectura de calendarios heredados, vacíos y dinámicos sin fabricar fechas", async () => {
+  const { assembleReminderData } = await import("../services/remindersService.ts");
+  const { purchaseOpportunities } = await import("../utils.ts");
+  const original = { case_id: "c", purchase_date: "2027-01-07", amount: 30, description: "Ficticia",
+    first_opportunity: "2027-01-15", second_opportunity: "2027-01-30" };
+  const data = assembleReminderData({
+    cases: [{ id: "c", case_type: "shared", status: "active" }], participants: [{ case_id: "c", id: "a", name: "Ana" }],
+    purchases: [
+      { ...original, id: "old", opportunities: null },
+      { ...original, id: "empty", opportunities: [] },
+      { ...original, id: "new", first_opportunity: null, second_opportunity: null, opportunities: ["2027-02-10"], calendar_version: 2 },
+    ],
+  });
+  const [old, empty, current] = data.cases[0].purchases;
+  assert.deepEqual(purchaseOpportunities(old), ["2027-01-15", "2027-01-30"]);
+  assert.deepEqual(purchaseOpportunities(empty), []);
+  assert.deepEqual(purchaseOpportunities(current), ["2027-02-10"]);
+  assert.equal(current.firstOpportunity, null);
+  assert.equal(current.calendarVersion, 2);
+  assert.match(renderCaseDetail(data.cases[0]), /Sin fecha definida/);
+});
+
+test("la vista previa de compra pasa la tarjeta y la corrección al servidor sin guardar", async () => {
+  const { previewOpportunities } = await import("../services/remindersService.ts");
+  const bankDates = { cutDate: "2027-02-06", dueDate: "2027-03-02" };
+  const response = { ...bankDates, dates: ["2027-02-15"], protected: true };
+  const client = { async rpc(name, args) {
+    assert.equal(name, "reminder_preview_opportunities");
+    assert.deepEqual(args, { p_purchase_date: "2027-01-07", p_card_id: card.id, p_purchase_id: "A",
+      p_cut_date: bankDates.cutDate, p_due_date: bankDates.dueDate });
+    return { data: response, error: null };
+  } };
+  assert.deepEqual(await previewOpportunities(client, "2027-01-07", card.id, "A", bankDates), response);
+});

@@ -20,6 +20,7 @@ import {
   deletePayment as deletePaymentRecord,
   deletePurchase as deletePurchaseRecord,
   loadReminderData,
+  previewOpportunities as previewPurchaseCalendar,
   updateCard as updateCardRecord,
   updateAccount as updateAccountRecord,
   updatePayment as updatePaymentRecord,
@@ -34,6 +35,7 @@ import type {
   NewCaseInput,
   NewPaymentInput,
   NewPurchaseInput,
+  PreviewOpportunities,
   UpdatePaymentInput,
   SavingsAccount,
   SharedCase,
@@ -109,6 +111,11 @@ export function useSharedPurchases(historyCaseId: string | null = null) {
     await reload();
     return true;
   }, [reload]);
+
+  const previewOpportunities = useCallback<PreviewOpportunities>((...args) => {
+    if (!supabase) throw new Error("Configurá la conexión antes de calcular las fechas.");
+    return previewPurchaseCalendar(supabase, ...args);
+  }, [supabase]);
 
   const createCard = useCallback(async (input: Omit<CreditCard, "id" | "active">) => {
     if (!supabase || !userId) return false;
@@ -281,7 +288,7 @@ export function useSharedPurchases(historyCaseId: string | null = null) {
 
   return {
     checking, loading, saving, supabase, configError, email, userId, reload, loadedCaseId, cards, accounts,
-    cases, error, setError, createCard, createAccount, updateCard, updateAccount,
+    cases, error, setError, previewOpportunities, createCard, createAccount, updateCard, updateAccount,
     deleteCard, deleteAccount, createCase, addPurchase,
     createPayment, updatePayment, createAllocation, updateAllocation, deletePayment, deleteAllocation, deleteCase,
     deletePurchase, updateCase, updatePurchase, updateParticipantName,

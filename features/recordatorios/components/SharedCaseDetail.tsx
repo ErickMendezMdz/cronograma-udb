@@ -1,12 +1,15 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
+import { SharedPurchaseForm } from "@/features/recordatorios/components/SharedPurchaseForm";
 import { Button } from "@/components/ui/Button";
 import type {
   CreditCard,
   NewAllocationInput,
   NewPaymentInput,
   NewPurchaseInput,
+  PreviewOpportunities,
+  ParticipantBalance,
   SavingsAccount,
   SharedCase,
 } from "@/features/recordatorios/types";
@@ -17,7 +20,8 @@ import {
   getParticipantBalances,
   estimatedCardDates,
   localDateValue,
-  nextPayOpportunities,
+  getInstallmentCoverage,
+  purchaseOpportunities,
 } from "@/features/recordatorios/utils";
 
 type Props = {
@@ -25,6 +29,7 @@ type Props = {
   cards: CreditCard[];
   accounts: SavingsAccount[];
   saving: boolean;
+  preview: PreviewOpportunities;
   onAddPurchase: (sharedCase: SharedCase, input: NewPurchaseInput) => Promise<boolean>;
   onPayment: (input: NewPaymentInput) => Promise<boolean>;
   onAllocation: (input: NewAllocationInput) => Promise<boolean>;
@@ -49,6 +54,14 @@ function formatCompactDate(value: string | null) {
     day: "numeric",
     month: "short",
   });
+}
+
+function opportunitySummary(balance: ParticipantBalance, format: (value: string) => string) {
+  if (balance.pending <= 0) return "—";
+  const [next, ...others] = balance.upcomingDates;
+  const expired = balance.overdueDate ? "Venció " + format(balance.overdueDate) : "";
+  const upcoming = next ? "Puede pagar " + format(next) + (others.length ? " · +" + others.length : "") : "";
+  return [expired, upcoming].filter(Boolean).join(" · ") || "Sin fecha definida";
 }
 
 export function SharedCaseDetail(props: Props) {
@@ -83,29 +96,12 @@ export function SharedCaseDetail(props: Props) {
   const [caseTitle, setCaseTitle] = useState(sharedCase.title);
   const [caseNotes, setCaseNotes] = useState(sharedCase.notes);
   const [editingPurchaseId, setEditingPurchaseId] = useState<string | null>(null);
-  const [editingPurchase, setEditingPurchase] = useState<NewPurchaseInput | null>(null);
   const [editingParticipantId, setEditingParticipantId] = useState<string | null>(null);
   const [participantName, setParticipantName] = useState("");
   const today = localDateValue();
-  const dates = nextPayOpportunities(today);
-  const [purchase, setPurchase] = useState({ description: "", amount: "", purchaseDate: today, cardId: "", firstOpportunity: dates[0], secondOpportunity: dates[1] });
+  const coverage = useMemo(() => getInstallmentCoverage(sharedCase), [sharedCase]);
   const [payment, setPayment] = useState({ participantId: "", amount: "", paidAt: today, method: "Transferencia", notes: "" });
   const [allocation, setAllocation] = useState({ paymentId: "", amount: "", allocatedAt: today, destinationType: "card" as NewAllocationInput["destinationType"], cardId: "", accountId: "", notes: "" });
-
-  function changePurchaseDate(value: string) {
-    const [firstOpportunity, secondOpportunity] = nextPayOpportunities(value);
-    setPurchase({ ...purchase, purchaseDate: value, firstOpportunity, secondOpportunity });
-  }
-
-  async function submitPurchase(event: FormEvent) {
-    event.preventDefault();
-    const success = await props.onAddPurchase(sharedCase, { ...purchase, amount: Number(purchase.amount), cardId: purchase.cardId || null });
-    if (success) {
-      const nextDates = nextPayOpportunities(today);
-      setPurchase({ description: "", amount: "", purchaseDate: today, cardId: "", firstOpportunity: nextDates[0], secondOpportunity: nextDates[1] });
-      setPanel("none");
-    }
-  }
 
   async function submitPayment(event: FormEvent) {
     event.preventDefault();
@@ -162,24 +158,6 @@ export function SharedCaseDetail(props: Props) {
     if (!caseTitle.trim()) return;
     if (await props.onUpdateCase(sharedCase.id, caseTitle, caseNotes)) {
       setCaseFormOpen(false);
-    }
-  }
-
-  async function savePurchase(purchaseId: string) {
-    if (
-      !editingPurchase?.description.trim() ||
-      editingPurchase.amount <= 0 ||
-      !editingPurchase.purchaseDate ||
-      !editingPurchase.firstOpportunity ||
-      !editingPurchase.secondOpportunity
-    ) return;
-    if (editingPurchase.secondOpportunity <= editingPurchase.firstOpportunity) {
-      alert("La segunda oportunidad debe ser posterior a la primera.");
-      return;
-    }
-    if (await props.onUpdatePurchase(sharedCase, purchaseId, editingPurchase)) {
-      setEditingPurchaseId(null);
-      setEditingPurchase(null);
     }
   }
 
@@ -257,7 +235,7 @@ export function SharedCaseDetail(props: Props) {
                   <div className="min-w-0"><div className="flex items-center gap-2"><p className="truncate text-sm font-semibold text-white">{balance.name}</p><span className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${statusClass[balance.status]}`}>{statusLabel[balance.status]}</span></div></div>
                   <p className="shrink-0 text-right text-xs font-semibold text-white">{formatMoney(balance.assigned)}</p>
                 </div>
-                <div className="mt-0.5 flex items-center justify-between gap-2 text-[9px]"><p className="text-slate-400">Aportó {formatMoney(balance.paid)} · Debe {formatMoney(balance.pending)}</p>{balance.pending > 0 ? <p className="shrink-0 text-slate-300">{balance.status === "overdue" ? `Venció ${formatCompactDate(balance.firstOpportunity)}` : `Puede pagar ${formatCompactDate(balance.firstOpportunity)}${balance.secondOpportunity ? ` o ${formatCompactDate(balance.secondOpportunity)}` : ""}`}</p> : null}</div>
+                <div className="mt-0.5 flex items-center justify-between gap-2 text-[9px]"><p className="text-slate-400">Aportó {formatMoney(balance.paid)} · Debe {formatMoney(balance.pending)}</p>{balance.pending > 0 ? <p className="shrink-0 text-slate-300">{opportunitySummary(balance, formatCompactDate)}</p> : null}</div>
               </article>
             ))}
           </div>
@@ -295,7 +273,17 @@ export function SharedCaseDetail(props: Props) {
         <Button variant="secondary" onClick={() => setPanel(panel === "allocation" ? "none" : "allocation")}>Destinar dinero</Button>
       </div>
 
-      {panel === "purchase" ? <form onSubmit={submitPurchase} className="mt-4 rounded-2xl border border-emerald-500/30 bg-slate-900/80 p-4"><h2 className="font-semibold text-slate-100">Agregar compra al mismo caso</h2><p className="mt-1 text-xs text-slate-500">Se dividirá entre los mismos participantes y actualizará sus saldos.</p><div className="mt-4 grid gap-3 md:grid-cols-3"><label><span className="text-sm text-slate-400">Descripción</span><input className={inputClass} value={purchase.description} onChange={(e) => setPurchase({ ...purchase, description: e.target.value })} required /></label><label><span className="text-sm text-slate-400">Monto</span><input className={inputClass} type="number" min="0.01" step="0.01" value={purchase.amount} onChange={(e) => setPurchase({ ...purchase, amount: e.target.value })} required /></label><label><span className="text-sm text-slate-400">Fecha</span><input className={inputClass} type="date" value={purchase.purchaseDate} onChange={(e) => changePurchaseDate(e.target.value)} required /></label><label><span className="text-sm text-slate-400">Tarjeta</span><select className={inputClass} value={purchase.cardId} onChange={(e) => setPurchase({ ...purchase, cardId: e.target.value })}><option value="">Sin asignar</option>{cards.map((card) => <option key={card.id} value={card.id}>{card.name}</option>)}</select></label><label><span className="text-sm text-slate-400">Primera oportunidad</span><input className={inputClass} type="date" value={purchase.firstOpportunity} onChange={(e) => setPurchase({ ...purchase, firstOpportunity: e.target.value })} required /></label><label><span className="text-sm text-slate-400">Segunda oportunidad</span><input className={inputClass} type="date" min={purchase.firstOpportunity} value={purchase.secondOpportunity} onChange={(e) => setPurchase({ ...purchase, secondOpportunity: e.target.value })} required /></label></div><Button type="submit" disabled={saving} className="mt-4">Guardar compra</Button></form> : null}
+      {panel === "purchase" && <div className="mt-4">
+        <SharedPurchaseForm cards={cards} preview={props.preview} saving={saving} onCancel={() => setPanel("none")}
+          onSave={async (purchase) => {
+            const saved = await props.onAddPurchase(sharedCase, purchase);
+            if (saved) setPanel("none");
+            return saved;
+          }}>
+          <h2 className="font-semibold text-slate-100">Agregar compra al mismo caso</h2>
+          <p className="text-xs text-slate-400">Se asignará a los mismos responsables.</p>
+        </SharedPurchaseForm>
+      </div>}
 
       {panel === "payment" ? <form onSubmit={submitPayment} className="mt-4 rounded-2xl border border-blue-500/30 bg-slate-900/80 p-4"><h2 className="font-semibold text-slate-100">Registrar aporte</h2><div className="mt-4 grid gap-3 md:grid-cols-3"><label><span className="text-sm text-slate-400">Persona</span><select className={inputClass} value={payment.participantId} onChange={(e) => { const balance = balances.find((item) => item.id === e.target.value); setPayment({ ...payment, participantId: e.target.value, amount: balance?.pending ? String(balance.pending.toFixed(2)) : "", method: balance?.isOwner ? "Fondos propios" : "Transferencia" }); }} required><option value="">Seleccionar</option>{balances.map((item) => <option key={item.id} value={item.id}>{item.name} · debe {formatMoney(item.pending)}</option>)}</select></label><label><span className="text-sm text-slate-400">Monto aportado</span><input className={inputClass} type="number" min="0.01" step="0.01" value={payment.amount} onChange={(e) => setPayment({ ...payment, amount: e.target.value })} required /></label><label><span className="text-sm text-slate-400">Fecha</span><input className={inputClass} type="date" value={payment.paidAt} onChange={(e) => setPayment({ ...payment, paidAt: e.target.value })} required /></label><label><span className="text-sm text-slate-400">Medio</span><input className={inputClass} value={payment.method} onChange={(e) => setPayment({ ...payment, method: e.target.value })} /></label><label className="md:col-span-2"><span className="text-sm text-slate-400">Nota o referencia</span><input className={inputClass} value={payment.notes} onChange={(e) => setPayment({ ...payment, notes: e.target.value })} /></label></div><Button type="submit" disabled={saving} className="mt-4">Guardar aporte</Button></form> : null}
 
@@ -310,13 +298,13 @@ export function SharedCaseDetail(props: Props) {
                 {editingParticipantId === balance.id ? (
                   <div><input className={inputClass} value={participantName} onChange={(event) => setParticipantName(event.target.value)} autoFocus /><div className="mt-2 flex flex-wrap gap-2"><Button disabled={saving || !participantName.trim()} className="px-3 py-1.5" onClick={() => saveParticipantName(balance.id)}>Guardar</Button><Button variant="secondary" className="px-3 py-1.5" onClick={() => setEditingParticipantId(null)}>Cancelar</Button></div></div>
                 ) : (
-                  <><p className="font-semibold text-slate-100">{balance.name}</p>{balance.status === "overdue" ? <span className={`mt-1 inline-flex rounded-full px-2 py-1 text-xs font-semibold ${statusClass.overdue}`}>Vencido</span> : null}<div className="mt-2 flex flex-wrap gap-2"><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => { setEditingParticipantId(balance.id); setParticipantName(balance.name); }}>Editar nombre</Button>{!balance.isOwner ? <Button variant="danger" className="px-2 py-1 text-xs" disabled={saving} onClick={() => deleteParticipant(balance.id)}>Quitar</Button> : null}</div></>
+                  <><p className="font-semibold text-slate-100">{balance.name}</p>{balance.status === "overdue" ? <span className={`mt-1 inline-flex rounded-full px-2 py-1 text-xs font-semibold ${statusClass.overdue}`}>Vencido</span> : null}<div className="mt-2 flex flex-wrap gap-2"><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => { setEditingParticipantId(balance.id); setParticipantName(balance.name); }}>Editar nombre</Button>{!balance.isOwner && sharedCase.participants.length > 2 ? <Button variant="danger" className="px-2 py-1 text-xs" disabled={saving} onClick={() => deleteParticipant(balance.id)}>Quitar</Button> : null}</div></>
                 )}
               </div>
               <div><p className="text-xs text-slate-500">Total</p><p className="text-sm text-slate-200">{formatMoney(balance.assigned)}</p></div>
               <div><p className="text-xs text-slate-500">Estado del aporte</p>{balance.pending <= 0.005 ? <p className="text-sm font-semibold text-emerald-300">Pagó {formatMoney(balance.paid)}</p> : balance.paid <= 0.005 ? <p className="text-sm font-semibold text-amber-200">Pendiente {formatMoney(balance.pending)}</p> : <><p className="text-sm font-semibold text-emerald-300">Pagó {formatMoney(balance.paid)}</p><p className="text-sm font-semibold text-amber-200">Pendiente {formatMoney(balance.pending)}</p></>}</div>
               <div><p className="text-xs text-slate-500">Abonado a TC</p><p className="text-sm font-semibold text-blue-300">{formatMoney((cardProgress.get(balance.id) ?? []).reduce((sum, item) => sum + item.amount, 0))}</p>{cardProgress.get(balance.id)?.map((item) => <p key={item.cardId} className="text-xs text-slate-400">{item.cardName}: {formatMoney(item.amount)}</p>)}</div>
-              <div><p className="text-xs text-slate-500">Oportunidades</p><p className="text-sm text-slate-300">{balance.pending <= 0 ? "—" : balance.status === "overdue" ? `Venció ${formatDate(balance.firstOpportunity)}` : `${formatDate(balance.firstOpportunity)}${balance.secondOpportunity ? ` o ${formatDate(balance.secondOpportunity)}` : ""}`}</p></div>
+              <div><p className="text-xs text-slate-500">Oportunidades</p><p className="text-sm text-slate-300">{opportunitySummary(balance, formatDate)}</p></div>
             </article>
           ))}
         </div>
@@ -328,24 +316,41 @@ export function SharedCaseDetail(props: Props) {
           <div className="mt-3 space-y-3">
             {sharedCase.purchases.length ? sharedCase.purchases.map((item) => {
               const card = cards.find((entry) => entry.id === item.cardId);
-              const cardDates = estimatedCardDates(item.purchaseDate, card);
+              const cardDates = item.estimatedDueDate
+                ? { cutDate: item.estimatedCutDate, dueDate: item.estimatedDueDate }
+                : item.opportunities == null ? estimatedCardDates(item.purchaseDate, card) : null;
+              const dates = purchaseOpportunities(item);
+              const row = coverage.find((entry) => entry.purchaseId === item.id);
+              const pending = row && Object.values(row.participantCoverage).some((share) => share.pendingCents > 0);
+              const remaining = dates.filter((date) => date >= today);
               return (
                 <article key={item.id} className="rounded-xl bg-slate-950/60 p-3">
                   <div className="flex justify-between gap-3"><div><p className="font-medium text-slate-100">{item.description}</p><p className="mt-1 text-xs text-slate-500">{formatDate(item.purchaseDate)} · {card?.name ?? "Sin tarjeta"}</p></div><p className="font-semibold text-slate-100">{formatMoney(item.amount)}</p></div>
-                  {editingPurchaseId === item.id && editingPurchase ? (
-                    <div className="mt-3 grid gap-3 border-t border-slate-800 pt-3 sm:grid-cols-2">
-                      <label className="sm:col-span-2"><span className="text-xs text-slate-400">Descripción</span><input className={inputClass} value={editingPurchase.description} onChange={(event) => setEditingPurchase({ ...editingPurchase, description: event.target.value })} /></label>
-                      <label><span className="text-xs text-slate-400">Monto</span><input className={inputClass} type="number" min="0.01" step="0.01" value={editingPurchase.amount} onChange={(event) => setEditingPurchase({ ...editingPurchase, amount: Number(event.target.value) })} /></label>
-                      <label><span className="text-xs text-slate-400">Fecha de compra</span><input className={inputClass} type="date" value={editingPurchase.purchaseDate} onChange={(event) => { const value = event.target.value; if (!value) { setEditingPurchase({ ...editingPurchase, purchaseDate: value }); return; } const opportunities = nextPayOpportunities(value); setEditingPurchase({ ...editingPurchase, purchaseDate: value, firstOpportunity: opportunities[0], secondOpportunity: opportunities[1] }); }} required /></label>
-                      <label className="sm:col-span-2"><span className="text-xs text-slate-400">Tarjeta</span><select className={inputClass} value={editingPurchase.cardId ?? ""} onChange={(event) => setEditingPurchase({ ...editingPurchase, cardId: event.target.value || null })}><option value="">Sin asignar</option>{cards.map((cardItem) => <option key={cardItem.id} value={cardItem.id}>{cardItem.name}</option>)}</select></label>
-                      <label><span className="text-xs text-slate-400">Primera oportunidad</span><input className={inputClass} type="date" value={editingPurchase.firstOpportunity} onChange={(event) => setEditingPurchase({ ...editingPurchase, firstOpportunity: event.target.value })} required /></label>
-                      <label><span className="text-xs text-slate-400">Segunda oportunidad</span><input className={inputClass} type="date" min={editingPurchase.firstOpportunity} value={editingPurchase.secondOpportunity} onChange={(event) => setEditingPurchase({ ...editingPurchase, secondOpportunity: event.target.value })} required /></label>
-                      <div className="flex flex-wrap gap-2 sm:col-span-2"><Button disabled={saving || !editingPurchase.description.trim() || editingPurchase.amount <= 0} onClick={() => savePurchase(item.id)}>Guardar compra</Button><Button variant="secondary" onClick={() => { setEditingPurchaseId(null); setEditingPurchase(null); }}>Cancelar</Button></div>
+                  {editingPurchaseId === item.id ? (
+                    <SharedPurchaseForm key={item.id} cards={cards} preview={props.preview} saving={saving} existing={item}
+                      onCancel={() => setEditingPurchaseId(null)}
+                      onSave={async (purchase) => {
+                        const saved = await props.onUpdatePurchase(sharedCase, item.id, purchase);
+                        if (saved) setEditingPurchaseId(null);
+                        return saved;
+                      }} />
+                  ) : <>
+                    <p className="mt-2 text-xs text-slate-400">
+                      {!pending ? "Aporte completo" : remaining.length ? "Oportunidades: " + remaining.map(formatDate).join(" · ")
+                        : dates.length ? "Venció " + formatDate(dates.at(-1) ?? null) : "Sin fecha definida"}
+                    </p>
+                    {cardDates && <p className="mt-1 text-xs text-blue-300">
+                      {item.estimatedDueDate ? "Corte estimado" : "Corte según tarjeta actual"}: {formatDate(cardDates.cutDate)} · Pago estimado: {formatDate(cardDates.dueDate)}
+                    </p>}
+                    {dates.length > 0 && (!pending || remaining.length < dates.length) && <details className="mt-1 text-xs text-slate-400">
+                      <summary className="cursor-pointer">Fechas guardadas</summary>
+                      {dates.map(formatDate).join(" · ")}
+                    </details>}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button variant="secondary" className="px-3 py-1.5" disabled={saving} onClick={() => setEditingPurchaseId(item.id)}>Editar compra</Button>
+                      <Button variant="danger" className="px-3 py-1.5" disabled={saving} onClick={() => deletePurchase(item.id)}>Eliminar compra</Button>
                     </div>
-                  ) : null}
-                  <p className="mt-2 text-xs text-slate-400">Oportunidades: {formatDate(item.firstOpportunity)} o {formatDate(item.secondOpportunity)}</p>
-                  {cardDates ? <p className="mt-1 text-xs text-blue-300">Corte estimado: {formatDate(cardDates.cutDate)} · Pago de tarjeta: {formatDate(cardDates.dueDate)}</p> : null}
-                  <div className="mt-3 flex flex-wrap gap-2"><Button variant="secondary" className="px-3 py-1.5" disabled={saving} onClick={() => { setEditingPurchaseId(item.id); setEditingPurchase({ description: item.description, amount: item.amount, purchaseDate: item.purchaseDate, cardId: item.cardId, firstOpportunity: item.firstOpportunity, secondOpportunity: item.secondOpportunity }); }}>Editar compra</Button><Button variant="danger" className="px-3 py-1.5" disabled={saving} onClick={() => deletePurchase(item.id)}>Eliminar compra</Button></div>
+                  </>}
                 </article>
               );
             }) : <p className="text-sm text-slate-500">Este caso ya no tiene compras.</p>}
