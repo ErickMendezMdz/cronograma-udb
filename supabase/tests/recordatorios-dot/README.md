@@ -283,3 +283,96 @@ rol Dot; puede activarse con la cuenta restringida existente. Queda
 pendiente el ensayo funcional conjunto en el navegador y chat de Dot
 para medir la nueva captura, confirmar los datos que detecta en Gmail
 y revisar ambos resultados en el portal.
+
+## Compras solicitadas por Erick (bloque 5, en desarrollo)
+
+Dot prepara una propuesta únicamente por instrucción expresa de Erick. Si
+faltan datos, el caso o tarjeta son ambiguos, o aparece una posible compra
+duplicada, debe consultar a Erick. No usar avisos bancarios de compras como
+origen. La solicitud en el chat es una regla de actuación del agente.
+Supabase no recibe una confirmación autenticada de ese chat. La aprobación
+se hace una sola vez en la sesión de Erick en **Propuestas de Dot**.
+
+1. En `/prestamos`, Dot pulsa **Consultar obligaciones** y consulta **Tarjetas
+   y casos para compras solicitadas por Erick**. Elegir los UUID del catálogo.
+2. Para cada solicitud nueva crear un UUID de operación y conservarlo incluso
+   si se pierde la respuesta. Pegar una sola compra en **Entrada compacta**.
+   Ejemplo ficticio de un caso nuevo sin tarjeta:
+
+   ```json
+   {"kind":"purchase","requestId":"00000000-0000-4000-8000-000000000101","purchase":{"caseType":"shared","title":"Caso ficticio","participantNames":["Ana"],"description":"Compra ficticia","amount":25,"purchaseDate":"2027-01-07","cardId":null}}
+   ```
+
+   Para reutilizar un caso sustituir `title` y `participantNames` por `caseId`.
+   En compartidas el servidor reparte entre todos los responsables. Para
+   tasa cero usar `caseType: "installment"`, tarjeta, `installmentCount`,
+   `firstInstallmentDate` y `participantAmounts`. En casos nuevos enviar
+   importes en el orden de los nombres. En casos existentes enviar un objeto
+   de UUID de responsable a importe, incluyendo las partes de cero.
+3. Mostrar en el chat el resumen del servidor, con identificación y revisión,
+   caso, tarjeta, importe, fechas, reparto, saldos previstos y coincidencias.
+   Para corregir antes de confirmar, reenviar el cuerpo completo con la misma
+   clave y `revision` igual a la versión vigente. Repetir la misma solicitud
+   sin cambios devuelve el estado actual. Una clave reutilizada con datos
+   distintos sin revisión válida produce conflicto.
+4. Erick consulta las propuestas en el panel habitual. Si hay coincidencias,
+   comprobar que sean compras distintas antes de marcar la casilla. Pulsar
+   **Confirmar movimiento** o **Rechazar propuesta**. Si cambia el calendario,
+   el reparto, el saldo o las coincidencias, el servidor devuelve otra versión
+   sin registrar la compra. Una referencia cerrada o inválida exige corregir
+   el borrador. No se requieren aprobaciones adicionales en el chat.
+5. Dot usa **Verificar estado** con el ID de propuesta. Informar éxito solo
+   cuando aparezca **Compra vigente y verificada** y coincidan la revisión
+   y el ID de compra. Si se perdió la respuesta, consultar la misma propuesta.
+   El estado modificado o eliminado conserva la decisión original y jamás
+   recrea la compra. Otra compra requiere solicitud y clave nuevas.
+
+### Pruebas específicas
+
+Con las variables PostgreSQL de la suite local (`PG_BIN` y, si corresponde,
+`PG_SHARE_DIR` y `PG_LOCAL_LIBRARY_PATH`), ejecutar desde la raíz:
+
+```bash
+bash supabase/tests/validate_recordatorios_migration.sh --dot-compras
+node features/recordatorios/tests/dot-purchases.test.mjs
+```
+
+El guion usa el socket privado del clúster descartable, roles emulados y
+datos ficticios. Incluye permisos, cambios de versión, reintentos, fallo
+intermedio y dos confirmaciones simultáneas. La prueba de interfaz usa
+renderizado estático y RPC simuladas.
+
+### Publicación de compras (requiere autorización)
+
+1. Verificar que el proyecto vigente ya tenga la integración de Dot y la
+   migración de oportunidades. Ejecutar únicamente
+   [recordatorios_dot_compras.sql](../../recordatorios_dot_compras.sql)
+   en SQL Editor. La instalación no habilita cuentas. Mantener el Auth Hook
+   existente y la identidad vinculada.
+2. Tras confirmar el SQL, integrar la rama en `main`, publicar por GitHub
+   y comprobar el despliegue en Vercel. Verificar el panel de propuestas
+   y las consultas de depósitos antes de habilitar compras.
+3. Con los UUID de la identidad ya vinculada, activar únicamente el permiso
+   de compras. Sustituir ambos marcadores en el editor privado.
+
+   ```sql
+   insert into reminder_dot_private.purchase_permissions (dot_id, active)
+   select dot_id, true from reminder_dot_private.identities
+   where dot_id='UUID_DE_DOT'::uuid and owner_id='UUID_DE_ERICK'::uuid and active
+   on conflict (dot_id) do update set active=true
+   returning dot_id, active;
+   ```
+
+   Debe aparecer una fila con `active = true`. Si no aparece, revisar el vínculo
+   antes de continuar. Recargar las sesiones. Verificar el catálogo y la
+   ausencia de aprobación en Dot. Probar la primera compra real únicamente
+   cuando Erick la solicite, comprobar la revisión y el saldo tras aprobarla.
+4. Para suspender compras, cambiar el permiso a `false`, conservando la
+   identidad y el historial. Los borradores pendientes quedan bloqueados
+   para aprobación. Si se requiere revertir el frontend, desactivar primero
+   este permiso y conservar el esquema y las compras ya registradas.
+
+   ```sql
+   update reminder_dot_private.purchase_permissions set active=false
+   where dot_id='UUID_DE_DOT'::uuid returning active;
+   ```

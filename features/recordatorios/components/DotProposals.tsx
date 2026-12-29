@@ -4,11 +4,17 @@ import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { DotPurchaseSummary } from "./DotPurchaseSummary";
 import { Button } from "@/components/ui/Button";
 import type { SavingsAccount, SharedCase } from "../types";
 import { formatMoney, getInstallmentCoverage, localDateValue } from "../utils";
 import type { DistributionTarget } from "../services/remindersService";
-import { approveDotProposal, linkDotProposal, listDotProposals, loadDotObligations, loadDotSpotify, parseCompactDeposit, rejectDotProposal, reviewDotProposal, submitDotProposal, type DotProposal, type DotReview, type DotReceiptRequest, type SpotifyPending, type SpotifyTarget } from "../services/dotService";
+import {
+  approveDotProposal, decidePurchaseProposal, getPurchaseProposal, linkDotProposal, listDotProposals,
+  listPurchaseProposals, loadDotObligations, loadDotSpotify, loadPurchaseCatalog, rejectDotProposal,
+  reviewDotProposal, submitCompactProposal, submitDotProposal, type DotProposal, type DotReview,
+  type DotReceiptRequest, type PurchaseCatalog, type PurchaseProposal, type SpotifyPending, type SpotifyTarget,
+} from "../services/dotService";
 
 const field = "w-full rounded-lg border border-slate-600 bg-slate-950 p-2 text-slate-100";
 const panel = "space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-4";
@@ -89,6 +95,9 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof loadDotObligations>> | null>(null);
   const [spotify, setSpotify] = useState<SpotifyPending[]>([]);
   const [compact, setCompact] = useState("");
+  const [catalog, setCatalog] = useState<PurchaseCatalog | null>(null);
+  const [purchase, setPurchase] = useState<PurchaseProposal | null>(null);
+  const [proposalId, setProposalId] = useState("");
   const [request, setRequest] = useState(blankRequest);
   const [reference, setReference] = useState("");
   const [email, setEmail] = useState("");
@@ -98,7 +107,12 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
     <div className="flex justify-between gap-3"><h1 className="text-2xl font-semibold">Acceso de Dot</h1><Link className="underline" href="/pretty-escritorio">Pretty Salon</Link><Button variant="secondary" onClick={() => action.run(async () => { await client.auth.signOut(); router.replace("/login"); })}>Salir</Button></div>
     <section className={panel}>
       <h2 className="text-lg font-semibold">Obligaciones pendientes</h2>
-      <Button disabled={action.busy} onClick={() => action.run(async () => { const [next,monthly] = await Promise.all([loadDotObligations(client),loadDotSpotify(client)]); setData(next); setSpotify(monthly); })}>Consultar obligaciones</Button>
+      <Button disabled={action.busy} onClick={() => action.run(async () => {
+        const [next, monthly] = await Promise.all([loadDotObligations(client), loadDotSpotify(client)]);
+        setData(next);
+        setSpotify(monthly);
+        setCatalog(await loadPurchaseCatalog(client));
+      })}>Consultar obligaciones</Button>
       {data && <>
         <label>Filtrar por persona, caso o compra<input className={field} value={filter} onChange={e => setFilter(e.target.value)} /></label>
         {data.cases.flatMap(c => getInstallmentCoverage(c).flatMap(row => c.participants.map(person => {
@@ -122,14 +136,38 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
       </>}
     </section>
     {data && <form className={panel} onSubmit={e => { e.preventDefault(); void action.run(async () => {
-      const entry=parseCompactDeposit(compact);
-      const result=await submitDotProposal(client,entry.reference,entry.email,entry.request);
-      action.setMessage("Propuesta "+result.proposal_id+" · "+result.status);
+      const entry = await submitCompactProposal(client, compact);
+      if (entry.kind === "purchase") {
+        setPurchase(entry.result);
+        setProposalId(entry.result.id);
+      } else {
+        setPurchase(null);
+        action.setMessage("Propuesta " + entry.result.proposal_id + " · " + entry.result.status);
+      }
     }); }}>
-      <h2 className="text-lg font-semibold">Entrada compacta del depósito</h2>
-      <label>Depósito y aplicaciones (JSON)<textarea className={field+" min-h-40 font-mono text-xs"} value={compact} onChange={e=>setCompact(e.target.value)} required placeholder={'{"reference":"...","email_message_id":"","p_account_id":"...","p_payer_name":"...","p_amount":25,"p_received_at":"AAAA-MM-DD","p_notes":"","p_targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":20}],"p_spotify_targets":[{"member_id":"...","billing_month":"AAAA-MM","amount":5}]}'} /></label>
-      <Button type="submit" disabled={action.busy}>Enviar depósito completo a Erick</Button>
+      <h2 className="text-lg font-semibold">{catalog ? "Entrada compacta" : "Entrada compacta del depósito"}</h2>
+      {catalog && <details>
+        <summary className="cursor-pointer">Tarjetas y casos para compras solicitadas por Erick</summary>
+        <pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(catalog, null, 2)}</pre>
+        <p className="text-sm text-slate-400">Prepará una compra solo a pedido de Erick. Consultale si faltan datos o hay coincidencias. Para corregir, conservá requestId e indicá la revisión vigente.</p>
+        <pre className="whitespace-pre-wrap break-all text-xs">{'{"kind":"purchase","requestId":"UUID","purchase":{"caseType":"shared","title":"Caso","participantNames":["Ana"],"description":"Compra","amount":25,"purchaseDate":"AAAA-MM-DD","cardId":null}}'}</pre>
+      </details>}
+      <label>{catalog ? "Depósito o compra (JSON)" : "Depósito y aplicaciones (JSON)"}<textarea className={field+" min-h-40 font-mono text-xs"} value={compact} onChange={e=>setCompact(e.target.value)} required placeholder={'{"reference":"...","email_message_id":"","p_account_id":"...","p_payer_name":"...","p_amount":25,"p_received_at":"AAAA-MM-DD","p_notes":"","p_targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":20}],"p_spotify_targets":[{"member_id":"...","billing_month":"AAAA-MM","amount":5}]}'} /></label>
+      <Button type="submit" disabled={action.busy}>{catalog ? "Preparar propuesta para Erick" : "Enviar depósito completo a Erick"}</Button>
     </form>}
+    {catalog && <section className={panel}>
+      {purchase && <DotPurchaseSummary proposal={purchase} />}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex-1">ID de propuesta de compra
+          <input className={field} value={proposalId} onChange={event => setProposalId(event.target.value)} />
+        </label>
+        <Button variant="secondary" disabled={!proposalId.trim() || action.busy} onClick={() => action.run(async () => {
+          const result = await getPurchaseProposal(client, proposalId.trim());
+          setPurchase(result);
+          if (!result) action.setMessage("Propuesta no disponible.");
+        })}>Verificar estado</Button>
+      </div>
+    </section>}
     {data && <form className={panel} onSubmit={e => { e.preventDefault(); void action.run(async () => {
       const result = await submitDotProposal(client, reference, email, request);
       action.setMessage("Propuesta " + result.proposal_id + " · " + result.status);
@@ -148,6 +186,8 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
   client: SupabaseClient; cases: SharedCase[]; accounts: SavingsAccount[]; reload: () => Promise<void>; onClose: () => void;
 }) {
   const action = useAction();
+  const [purchases, setPurchases] = useState<PurchaseProposal[]>([]);
+  const [purchaseOffset, setPurchaseOffset] = useState(0);
   const [rows, setRows] = useState<DotProposal[] | null>(null);
   const [spotify, setSpotify] = useState<SpotifyPending[]>([]);
   const [offset, setOffset] = useState(0);
@@ -157,6 +197,22 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
   const [distinct, setDistinct] = useState(false);
   const [reason, setReason] = useState("");
   async function fetchPage(page: number) { const [next,monthly] = await Promise.all([listDotProposals(client,page),loadDotSpotify(client,true)]); setRows(next); setSpotify(monthly); setOffset(page); }
+  async function fetchPurchases(page: number) {
+    setPurchases(await listPurchaseProposals(client, page));
+    setPurchaseOffset(page);
+  }
+  async function decidePurchase(proposal: PurchaseProposal, decision: "approved" | "rejected", distinct: boolean) {
+    const next = await decidePurchaseProposal(client, proposal, decision, distinct);
+    setPurchases(current => current.map(item => item.id === next.id ? next : item));
+    if (next.status === "review_required") {
+      action.setMessage("La propuesta cambió. Revisá la nueva versión antes de confirmar.");
+    } else if (next.status === "rejected") {
+      action.setMessage("Propuesta rechazada.");
+    } else {
+      if (next.state === "verified") action.setMessage("Compra registrada y verificada.");
+      await reload();
+    }
+  }
   function select(proposal: DotProposal) { setSelected(proposal); setRequest(proposal.request); setReview(null); setDistinct(false); setReason(""); }
   async function finish(message: string) {
     setSelected(null); setReview(null); action.setMessage(message);
@@ -166,7 +222,21 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
     <Button variant="secondary" onClick={onClose} disabled={action.busy}>Volver</Button>
     <section className={panel}>
       <h1 className="text-xl font-semibold">Propuestas de Dot</h1>
-      <Button disabled={action.busy} onClick={() => action.run(() => fetchPage(0))}>Consultar propuestas</Button>
+      <Button disabled={action.busy} onClick={() => action.run(async () => {
+        await Promise.all([fetchPage(0), fetchPurchases(0)]);
+      })}>Consultar propuestas</Button>
+      {(purchases.length > 0 || purchaseOffset > 0) && <div className="space-y-3">
+        <h2 className="font-semibold">Compras</h2>
+        {purchases.map(proposal => <DotPurchaseSummary key={proposal.id + "/" + proposal.revision}
+          proposal={proposal} busy={action.busy} onDecision={(decision, distinct) =>
+            action.run(() => decidePurchase(proposal, decision, distinct))} />)}
+        {(purchaseOffset > 0 || purchases.length === 20) && <div className="flex gap-2">
+          <Button variant="secondary" disabled={action.busy || !purchaseOffset}
+            onClick={() => action.run(() => fetchPurchases(purchaseOffset - 20))}>Compras anteriores</Button>
+          <Button variant="secondary" disabled={action.busy || purchases.length < 20}
+            onClick={() => action.run(() => fetchPurchases(purchaseOffset + 20))}>Más compras</Button>
+        </div>}
+      </div>}
       {rows?.map(row => <div key={row.id} className="rounded-lg bg-slate-950 p-3 space-y-1">
         <p>{row.request.p_payer_name} · {formatMoney(row.request.p_amount)} · {row.request.p_received_at} · {statuses[row.status]}</p>
         <p className="break-all text-sm text-slate-400">Referencia {row.reference}</p>
@@ -175,7 +245,7 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
         {row.resolution_note && <p>{row.resolution_note}</p>}
         {row.status === "pending" && <Button variant="secondary" disabled={action.busy} onClick={() => select(row)}>Revisar</Button>}
       </div>)}
-      {rows?.length === 0 && <p>No hay propuestas en esta página.</p>}
+      {rows?.length === 0 && !purchases.length && <p>No hay propuestas en esta página.</p>}
       <div className="flex gap-2"><Button variant="secondary" disabled={!offset || action.busy} onClick={() => action.run(() => fetchPage(offset - 20))}>Anterior</Button><Button variant="secondary" disabled={rows?.length !== 20 || action.busy} onClick={() => action.run(() => fetchPage(offset + 20))}>Siguiente</Button></div>
     </section>
     {selected && <section className={panel}>

@@ -51,7 +51,16 @@ async function concurrentPair(firstOperation, secondOperation) {
   return Promise.all([first, second]);
 }
 
-if (mode === "card-reversal") {
+if (mode === "dot-purchases") {
+  const confirmation = "fixture.decide(fixture.draft(11))";
+  const [first, second] = await concurrentPair(confirmation, confirmation);
+  assert.equal(first.state, "verified");
+  assert.deepEqual(second, first);
+  assert.equal(query("select count(*) from public.reminder_shared_cases where title='Concurrente'"), "1");
+  assert.equal(query("select count(*) from public.reminder_shared_purchases where description='Concurrente'"), "1");
+  assert.equal(query("select count(*) from public.reminder_purchase_shares where purchase_id=(select id from public.reminder_shared_purchases where description='Concurrente')"), "1");
+  console.log("OK: dos confirmaciones simultáneas devuelven el mismo caso, compra y reparto.");
+} else if (mode === "card-reversal") {
   const [paid, rejected] = await concurrentPair(
     "public.reminder_pay_card(fixture.id(1),fixture.id(3021),fixture.id(2903),fixture.id(2923),fixture.id(2913),1,(select id from public.reminder_obligation_applications where operation_id=fixture.id(3020)),5,'2020-03-22','Abono concurrente')",
     "fixture.expect_card_reversal_conflict($$ select public.reminder_reverse_application(fixture.id(1),fixture.id(3022),(select id from public.reminder_obligation_applications where operation_id=fixture.id(3020)),'Reversión concurrente') $$)");

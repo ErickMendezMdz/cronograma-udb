@@ -72,6 +72,11 @@ if [[ "$actual" != "$expected" ]]; then
   exit 1
 fi
 echo "Destino verificado: $actual"
+if [[ ${1:-} == --dot-compras ]]; then
+  pg psql -X "${connection[@]}" -d "$database" -v ON_ERROR_STOP=1 -f "$script_dir/recordatorios-dot/purchases.sql"
+  node "$script_dir/legacy_payment_concurrency_test.mjs" "$PG_BIN/psql" "$socket_dir" "$port" "$data_dir" dot-purchases
+  exit 0
+fi
 pg psql -X "${connection[@]}" -d "$database" -v ON_ERROR_STOP=1 -f "$script_dir/recordatorios_aportes_distribuidos_test.sql"
 pg psql -X "${connection[@]}" -d "$database" -v ON_ERROR_STOP=1 -f "$script_dir/historical_reconstruction_fixtures.sql"
 node "$script_dir/historical_reconstruction_test.mjs" "$PG_BIN/psql" "$socket_dir" "$port" "$data_dir"

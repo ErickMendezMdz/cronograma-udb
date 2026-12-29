@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { NewPurchaseInput } from "@/features/recordatorios/types";
 import { assembleReminderData, type ReminderDataRows, type ReceiptRequest, type ReceiptPlan } from "@/features/recordatorios/services/remindersService";
 
 export type SpotifyTarget = { member_id: string; billing_month: string; amount: number };
@@ -59,3 +60,75 @@ export const rejectDotProposal = (client: SupabaseClient, proposal: DotProposal,
   rpc<DotProposal>(client, "reminder_dot_reject", { p_proposal_id: proposal.id, p_revision: proposal.revision, p_reason: reason });
 export const linkDotProposal = (client: SupabaseClient, proposal: DotProposal, candidate: DuplicateCandidate) =>
   rpc<DotProposal>(client, "reminder_dot_link", { p_proposal_id: proposal.id, p_revision: proposal.revision, p_kind: candidate.kind, p_movement_id: candidate.id });
+
+export type PurchaseCatalog = {
+  cards: { id: string; name: string; cutDay: number; dueDay: number }[];
+  cases: { id: string; title: string; caseType: "shared" | "installment"; participants: { id: string; name: string }[] }[];
+};
+
+export type PurchaseProposal = {
+  id: string;
+  requestId: string;
+  revision: number;
+  status: "pending" | "approved" | "rejected" | "review_required";
+  state: "verified" | "modified" | "deleted" | null;
+  caseId: string | null;
+  purchaseId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  preview: {
+    caseId: string | null;
+    title: string;
+    caseType: "shared" | "installment";
+    card: PurchaseCatalog["cards"][number] | null;
+    purchase: NewPurchaseInput;
+    participants: { name: string; amount: number; pendingBefore: number; pendingAfter: number; credit: number }[];
+    duplicates: { id: string; title: string; description: string }[];
+  };
+};
+
+export const loadPurchaseCatalog = (client: SupabaseClient) =>
+  rpc<PurchaseCatalog | null>(client, "reminder_dot_purchase_catalog");
+
+export const listPurchaseProposals = (client: SupabaseClient, offset: number) =>
+  rpc<PurchaseProposal[]>(client, "reminder_dot_purchase_list", { p_offset: offset });
+
+export const getPurchaseProposal = (client: SupabaseClient, id: string) =>
+  rpc<PurchaseProposal | null>(client, "reminder_dot_purchase_result", { p_proposal_id: id });
+
+export async function submitCompactProposal(client: SupabaseClient, text: string) {
+  const input = JSON.parse(text);
+  if (input?.kind !== "purchase") {
+    const deposit = parseCompactDeposit(text);
+    const result = await submitDotProposal(client, deposit.reference, deposit.email, deposit.request);
+    return { kind: "deposit" as const, result };
+  }
+  const { requestId, revision, purchase } = input;
+  if (Object.keys(input).some((key) => !["kind", "requestId", "revision", "purchase"].includes(key))
+    || typeof requestId !== "string" || !requestId.trim()
+    || (revision !== undefined && (!Number.isInteger(revision) || revision < 1))
+    || !purchase || typeof purchase !== "object" || Array.isArray(purchase)) {
+    throw new Error("Indicá una clave de solicitud, una compra y, para corregir, su revisión vigente.");
+  }
+  const result = await rpc<PurchaseProposal>(client, "reminder_dot_purchase_submit", {
+    p_request_id: requestId, p_request: purchase, p_revision: revision ?? null,
+  });
+  return { kind: "purchase" as const, result };
+}
+
+export async function decidePurchaseProposal(
+  client: SupabaseClient, proposal: PurchaseProposal, decision: "approved" | "rejected", distinct = false,
+) {
+  const result = await rpc<PurchaseProposal>(client, "reminder_dot_purchase_decide", {
+    p_proposal_id: proposal.id, p_revision: proposal.revision, p_expected_preview: proposal.preview,
+    p_decision: decision, p_distinct: distinct,
+  });
+  if (result.status === "review_required" || decision === "rejected") return result;
+  const current = await getPurchaseProposal(client, proposal.id);
+  if (!current || current.id !== proposal.id || current.revision !== proposal.revision
+    || current.status !== "approved" || !current.purchaseId || current.purchaseId !== result.purchaseId
+    || !current.caseId || current.caseId !== result.caseId || !current.state) {
+    throw new Error("No se pudo verificar la compra. Consultá la misma propuesta antes de reintentar.");
+  }
+  return current;
+}
