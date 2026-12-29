@@ -46,6 +46,8 @@
 
 ## Actualización del contexto
 
+Cuando se actualice `context/contexto.md`, incluirlo en el mismo commit que los demás cambios de la tarea. Aplicar esta regla tanto al crear el commit autorizado como al preparar los comandos para que el usuario lo haga.
+
 Actualizar `context/contexto.md` solamente cuando cambien aspectos relevantes:
 
 - módulos o rutas;
