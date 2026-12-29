@@ -6,10 +6,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 register("./typescript-loader.mjs", import.meta.url);
 
-const { caseTotals, formatMoney, getInstallmentCoverage, getInstallments, getParticipantBalances } =
+const { caseTotals, formatMoney, getInstallmentCoverage, getInstallments, getParticipantBalances, usesDistributedPayment } =
   await import("../utils.ts");
 const { getPersonBalances } = await import("../personBalances.ts");
 const { InstallmentCaseDetail } = await import("../components/InstallmentCaseDetail.tsx");
+const { DistributedPaymentsPanel } = await import("../components/DistributedPaymentsPanel.tsx");
 const { SharedCaseDetail } = await import("../components/SharedCaseDetail.tsx");
 const { createPayment, updatePayment, deletePayment, createAllocation, updateAllocation, deleteAllocation, confirmManual, loadReminderData } = await import("../services/remindersService.ts");
 
@@ -169,6 +170,19 @@ function sharedCase(purchases, payments, allocations = [], participants = [parti
     allocations,
   };
 }
+
+test("el primer pago directo abre la compra de la tarjeta elegida, incluso sin aplicaciones previas", () => {
+  const data = sharedCase([purchase("A", 240.42, 2), { ...purchase("B", 50), cardId: "otra-tarjeta" }], []);
+  const initial = { ...payment(120.21), caseId: data.id, route: "direct_card", cardId: card.id, accountId: null };
+  assert.equal(usesDistributedPayment(initial, data), true);
+  assert.equal(usesDistributedPayment({ ...initial, route: "account" }, data), false);
+  const html = renderToStaticMarkup(createElement(DistributedPaymentsPanel, {
+    initial, cases: [data], accounts: [account], ownerId: "owner-1", reload: async () => {}, onClose() {},
+  }));
+  assert.match(html, /Confirmar pago directo/);
+  assert.match(html, /Compra A/);
+  assert.doesNotMatch(html, /Compra B|Cuenta receptora|Confirmar recepción/);
+});
 
 function renderCaseDetail(data) {
   const noMutation = async () => false;

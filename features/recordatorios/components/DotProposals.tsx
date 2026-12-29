@@ -11,6 +11,7 @@ import { formatMoney, getInstallmentCoverage, localDateValue } from "../utils";
 import type { DistributionTarget } from "../services/remindersService";
 import {
   approveDotProposal, decidePurchaseProposal, getPurchaseProposal, linkDotProposal, listDotProposals,
+  decideDirectProposal, listDirectProposals, loadDotDirectCards, type DirectCard, type DirectProposal,
   listPurchaseProposals, loadDotObligations, loadDotSpotify, loadPurchaseCatalog, rejectDotProposal,
   reviewDotProposal, submitCompactProposal, submitDotProposal, type DotProposal, type DotReview,
   type DotReceiptRequest, type PurchaseCatalog, type PurchaseProposal, type SpotifyPending, type SpotifyTarget,
@@ -95,6 +96,9 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof loadDotObligations>> | null>(null);
   const [spotify, setSpotify] = useState<SpotifyPending[]>([]);
   const [compact, setCompact] = useState("");
+  const [directCards, setDirectCards] = useState<DirectCard[]>([]);
+  const [directResult, setDirectResult] = useState<DirectProposal["preview"]["applications"]>([]);
+  const compactField = useRef<HTMLTextAreaElement>(null);
   const [catalog, setCatalog] = useState<PurchaseCatalog | null>(null);
   const [purchase, setPurchase] = useState<PurchaseProposal | null>(null);
   const [proposalId, setProposalId] = useState("");
@@ -111,19 +115,27 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
         const [next, monthly] = await Promise.all([loadDotObligations(client), loadDotSpotify(client)]);
         setData(next);
         setSpotify(monthly);
+        setDirectCards(await loadDotDirectCards(client));
         setCatalog(await loadPurchaseCatalog(client));
       })}>Consultar obligaciones</Button>
       {data && <>
         <label>Filtrar por persona, caso o compra<input className={field} value={filter} onChange={e => setFilter(e.target.value)} /></label>
         {data.cases.flatMap(c => getInstallmentCoverage(c).flatMap(row => c.participants.map(person => {
           const coverage = row.participantCoverage[person.id];
-          const names = [c.title, row.purchaseDescription, person.name].join(" · ");
+          const card = directCards.find(item => item.purchase_id === row.purchaseId);
+          const names = [c.title, row.purchaseDescription, person.name, card?.name].filter(Boolean).join(" · ");
           if (!coverage?.pendingCents || !names.toLowerCase().includes(filter.toLowerCase())) return null;
           const target = { case_id: c.id, purchase_id: row.purchaseId, participant_id: person.id, amount: coverage.pendingCents / 100 };
           const issue = c.financialIssues?.some(item => item.participant_id === person.id);
           return <div key={row.purchaseId + "/" + row.number + "/" + person.id} className="rounded-lg bg-slate-950 p-3">
             <p>{names} · cuota {row.number} · {row.dueDate}</p><p>Pendiente {formatMoney(target.amount)} {issue && "· Requiere conciliación"}</p>
             <Button variant="secondary" type="button" disabled={action.busy || !!issue} onClick={() => setRequest(current => ({ ...current, p_targets: [...current.p_targets.filter(item => !(item.purchase_id === target.purchase_id && item.participant_id === target.participant_id)), target] }))}>Agregar al borrador</Button>
+            {card && <Button variant="secondary" type="button" disabled={action.busy || !!issue} onClick={() => {
+              setDirectResult([]);
+              setCompact(JSON.stringify({ kind: "direct_card", reference: "", ...target,
+                card_id: card.card_id, paid_at: localDateValue() }, null, 2));
+              compactField.current?.focus();
+            }}>Preparar pago directo a TC</Button>}
           </div>;
         })))}
         <h3 className="font-semibold">Spotify Familiar</h3>
@@ -132,28 +144,35 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
           <p>{item.name} · {item.billing_month} · Cuota {formatMoney(item.due_cents/100)} · Pendiente {formatMoney(item.pending_cents/100)}</p>
           <Button type="button" variant="secondary" disabled={action.busy || spotify.some(row => row.member_id===item.member_id && row.billing_month<item.billing_month)} onClick={() => setRequest(current => ({...current,p_spotify_targets:[...(current.p_spotify_targets ?? []).filter(row=>row.member_id!==item.member_id),{member_id:item.member_id,billing_month:item.billing_month,amount:item.pending_cents/100}]}))}>Agregar primera mensualidad</Button>
         </div>)}
-        <details><summary>Identificadores para entrada compacta</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify({accounts:data.accounts.map(a=>({id:a.id,name:a.name})),recordatorios:data.cases.flatMap(c=>getInstallmentCoverage(c).flatMap(row=>c.participants.filter(p=>row.participantCoverage[p.id]?.pendingCents).map(p=>({case_id:c.id,purchase_id:row.purchaseId,participant_id:p.id,case:c.title,description:row.purchaseDescription,name:p.name,installment:row.number,pending_cents:row.participantCoverage[p.id].pendingCents})))),spotify},null,2)}</pre></details>
+        <details><summary>Identificadores para entrada compacta</summary><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify({accounts:data.accounts.map(a=>({id:a.id,name:a.name})),recordatorios:data.cases.flatMap(c=>getInstallmentCoverage(c).flatMap(row=>c.participants.filter(p=>row.participantCoverage[p.id]?.pendingCents).map(p=>({case_id:c.id,purchase_id:row.purchaseId,participant_id:p.id,case:c.title,description:row.purchaseDescription,name:p.name,installment:row.number,due_date:row.dueDate,pending_cents:row.participantCoverage[p.id].pendingCents})))),tarjetas:directCards,spotify},null,2)}</pre></details>
       </>}
     </section>
     {data && <form className={panel} onSubmit={e => { e.preventDefault(); void action.run(async () => {
       const entry = await submitCompactProposal(client, compact);
+      setDirectResult(entry.kind === "direct_card" ? entry.result.applications : []);
       if (entry.kind === "purchase") {
         setPurchase(entry.result);
         setProposalId(entry.result.id);
       } else {
         setPurchase(null);
-        action.setMessage("Propuesta " + entry.result.proposal_id + " · " + entry.result.status);
+        action.setMessage("Propuesta " + entry.result.proposal_id + " · " + statuses[entry.result.status]);
       }
     }); }}>
-      <h2 className="text-lg font-semibold">{catalog ? "Entrada compacta" : "Entrada compacta del depósito"}</h2>
+      <h2 className="text-lg font-semibold">Entrada compacta</h2>
+      <details>
+        <summary>Pago directo a TC</summary>
+        <p>Completá la referencia y la fecha del pago. El servidor distribuye el monto desde la primera cuota pendiente de la compra.</p>
+        <pre className="whitespace-pre-wrap break-all text-xs">{'{"kind":"direct_card","reference":"...","case_id":"...","purchase_id":"...","participant_id":"...","card_id":"...","paid_at":"AAAA-MM-DD","amount":120.21}'}</pre>
+      </details>
       {catalog && <details>
         <summary className="cursor-pointer">Tarjetas y casos para compras solicitadas por Erick</summary>
         <pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(catalog, null, 2)}</pre>
         <p className="text-sm text-slate-400">Prepará una compra solo a pedido de Erick. Consultale si faltan datos o hay coincidencias. Para corregir, conservá requestId e indicá la revisión vigente.</p>
         <pre className="whitespace-pre-wrap break-all text-xs">{'{"kind":"purchase","requestId":"UUID","purchase":{"caseType":"shared","title":"Caso","participantNames":["Ana"],"description":"Compra","amount":25,"purchaseDate":"AAAA-MM-DD","cardId":null}}'}</pre>
       </details>}
-      <label>{catalog ? "Depósito o compra (JSON)" : "Depósito y aplicaciones (JSON)"}<textarea className={field+" min-h-40 font-mono text-xs"} value={compact} onChange={e=>setCompact(e.target.value)} required placeholder={'{"reference":"...","email_message_id":"","p_account_id":"...","p_payer_name":"...","p_amount":25,"p_received_at":"AAAA-MM-DD","p_notes":"","p_targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":20}],"p_spotify_targets":[{"member_id":"...","billing_month":"AAAA-MM","amount":5}]}'} /></label>
-      <Button type="submit" disabled={action.busy}>{catalog ? "Preparar propuesta para Erick" : "Enviar depósito completo a Erick"}</Button>
+      <label>Propuesta (JSON)<textarea ref={compactField} className={field+" min-h-40 font-mono text-xs"} value={compact} onChange={e => { setCompact(e.target.value); setDirectResult([]); }} required placeholder={'{"reference":"...","email_message_id":"","p_account_id":"...","p_payer_name":"...","p_amount":25,"p_received_at":"AAAA-MM-DD","p_notes":"","p_targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":20}],"p_spotify_targets":[{"member_id":"...","billing_month":"AAAA-MM","amount":5}]}'} /></label>
+      <Button type="submit" disabled={action.busy}>Preparar propuesta para Erick</Button>
+      {directResult.map(row => <p key={row.installment_number}>Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}</p>)}
     </form>}
     {catalog && <section className={panel}>
       {purchase && <DotPurchaseSummary proposal={purchase} />}
@@ -182,12 +201,47 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   </div>;
 }
 
+export function DirectPaymentSummary({ proposal, busy, onDecision }: {
+  proposal: DirectProposal;
+  busy: boolean;
+  onDecision: (decision: "approved" | "rejected", distinct: boolean) => void;
+}) {
+  const [distinct, setDistinct] = useState(false);
+  const { preview, status } = proposal;
+  const pending = status === "pending" || status === "review_required";
+  const duplicate = preview.duplicates.some(item => item.same_reference);
+  return <article className="space-y-2 rounded-xl bg-slate-950 p-3">
+    <p className="font-semibold">{preview.participant} · {formatMoney(proposal.amount)} · {proposal.paid_at}</p>
+    <p>{preview.title} · {preview.description} · {preview.card}</p>
+    <p className="break-all text-sm">Referencia {proposal.reference} · Revisión {proposal.revision} · {status === "review_required" ? "Revisá los cambios" : statuses[status]}</p>
+    {preview.applications.map(row => <p key={row.installment_number}>
+      Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}
+    </p>)}
+    {preview.issue && <p className="text-amber-200">{preview.issue}</p>}
+    {pending && preview.duplicates.length > 0 && <div className="space-y-1 text-amber-200">
+      <p>{duplicate ? "Ya existe un pago con esta referencia." : "Hay pagos coincidentes en la tarjeta."}</p>
+      {preview.duplicates.map(item => <p key={item.id}>{item.date} · {formatMoney(item.amount)} · {item.route === "direct_card" ? "Directo" : "Desde cuenta"}</p>)}
+      {!duplicate && <label className="flex gap-2">
+        <input type="checkbox" disabled={busy} checked={distinct} onChange={event => setDistinct(event.target.checked)} />
+        Confirmo que es otro pago
+      </label>}
+    </div>}
+    {pending && <div className="flex flex-wrap gap-2">
+      <Button disabled={busy || !!preview.issue || duplicate || (preview.duplicates.length > 0 && !distinct)}
+        onClick={() => onDecision("approved", distinct)}>Aprobar pago directo y abono a TC</Button>
+      <Button variant="secondary" disabled={busy} onClick={() => onDecision("rejected", false)}>Rechazar propuesta</Button>
+    </div>}
+  </article>;
+}
+
 export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
   client: SupabaseClient; cases: SharedCase[]; accounts: SavingsAccount[]; reload: () => Promise<void>; onClose: () => void;
 }) {
   const action = useAction();
   const [purchases, setPurchases] = useState<PurchaseProposal[]>([]);
   const [purchaseOffset, setPurchaseOffset] = useState(0);
+  const [direct, setDirect] = useState<DirectProposal[]>([]);
+  const [directOffset, setDirectOffset] = useState(0);
   const [rows, setRows] = useState<DotProposal[] | null>(null);
   const [spotify, setSpotify] = useState<SpotifyPending[]>([]);
   const [offset, setOffset] = useState(0);
@@ -200,6 +254,22 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
   async function fetchPurchases(page: number) {
     setPurchases(await listPurchaseProposals(client, page));
     setPurchaseOffset(page);
+  }
+  async function fetchDirect(page: number) {
+    setDirect(await listDirectProposals(client, page));
+    setDirectOffset(page);
+  }
+  async function decideDirect(proposal: DirectProposal, decision: "approved" | "rejected", distinct: boolean) {
+    const next = await decideDirectProposal(client, proposal, decision, distinct);
+    setDirect(current => current.map(item => item.id === next.id ? next : item));
+    if (next.status === "approved") {
+      action.setMessage("Pago directo y abono a TC registrados.");
+      await reload();
+    } else if (next.status === "review_required") {
+      action.setMessage("Cambió la propuesta. Revisá la nueva versión antes de aprobar.");
+    } else {
+      action.setMessage("Propuesta rechazada.");
+    }
   }
   async function decidePurchase(proposal: PurchaseProposal, decision: "approved" | "rejected", distinct: boolean) {
     const next = await decidePurchaseProposal(client, proposal, decision, distinct);
@@ -223,8 +293,20 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
     <section className={panel}>
       <h1 className="text-xl font-semibold">Propuestas de Dot</h1>
       <Button disabled={action.busy} onClick={() => action.run(async () => {
-        await Promise.all([fetchPage(0), fetchPurchases(0)]);
+        await Promise.all([fetchPage(0), fetchPurchases(0), fetchDirect(0)]);
       })}>Consultar propuestas</Button>
+      {(direct.length > 0 || directOffset > 0) && <div className="space-y-3">
+        <h2 className="font-semibold">Pagos directos a TC</h2>
+        {direct.map(proposal => <DirectPaymentSummary key={proposal.id + "/" + proposal.revision}
+          proposal={proposal} busy={action.busy} onDecision={(decision, distinct) =>
+            action.run(() => decideDirect(proposal, decision, distinct))} />)}
+        {(directOffset > 0 || direct.length === 20) && <div className="flex gap-2">
+          <Button variant="secondary" disabled={action.busy || !directOffset}
+            onClick={() => action.run(() => fetchDirect(directOffset - 20))}>Pagos anteriores</Button>
+          <Button variant="secondary" disabled={action.busy || direct.length < 20}
+            onClick={() => action.run(() => fetchDirect(directOffset + 20))}>Más pagos</Button>
+        </div>}
+      </div>}
       {(purchases.length > 0 || purchaseOffset > 0) && <div className="space-y-3">
         <h2 className="font-semibold">Compras</h2>
         {purchases.map(proposal => <DotPurchaseSummary key={proposal.id + "/" + proposal.revision}
@@ -245,7 +327,7 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
         {row.resolution_note && <p>{row.resolution_note}</p>}
         {row.status === "pending" && <Button variant="secondary" disabled={action.busy} onClick={() => select(row)}>Revisar</Button>}
       </div>)}
-      {rows?.length === 0 && !purchases.length && <p>No hay propuestas en esta página.</p>}
+      {rows?.length === 0 && !purchases.length && !direct.length && <p>No hay propuestas en esta página.</p>}
       <div className="flex gap-2"><Button variant="secondary" disabled={!offset || action.busy} onClick={() => action.run(() => fetchPage(offset - 20))}>Anterior</Button><Button variant="secondary" disabled={rows?.length !== 20 || action.busy} onClick={() => action.run(() => fetchPage(offset + 20))}>Siguiente</Button></div>
     </section>
     {selected && <section className={panel}>

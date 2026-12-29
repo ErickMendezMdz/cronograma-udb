@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 register("./typescript-loader.mjs", import.meta.url);
-const { decidePurchaseProposal, submitCompactProposal } = await import("../services/dotService.ts");
+const { decideDirectProposal, decidePurchaseProposal, submitCompactProposal } = await import("../services/dotService.ts");
 const { DotPurchaseSummary } = await import("../components/DotPurchaseSummary.tsx");
 
 const draft = {
@@ -33,6 +33,25 @@ test("Dot conserva la clave y solo envía el borrador o la corrección", async (
   assert.ok(calls.every(call => call.name === "reminder_dot_purchase_submit"));
   await assert.rejects(submitCompactProposal(client, JSON.stringify({ ...request, approved: true })));
   assert.equal(calls.length, 3);
+});
+
+test("Dot propone un pago directo sin cuenta y el propietario aprueba la revisión exacta", async () => {
+  const calls = [];
+  const client = { async rpc(name, args) { calls.push({ name, args }); return { data: { status: "pending" } }; } };
+  const input = { kind: "direct_card", reference: "FICTICIO-01", case_id: "c", purchase_id: "b",
+    participant_id: "u", card_id: "t", amount: 120.21, paid_at: "2026-12-20" };
+  await submitCompactProposal(client, JSON.stringify(input));
+  await assert.rejects(submitCompactProposal(client, JSON.stringify({ ...input, p_account_id: "cuenta" })));
+  await assert.rejects(submitCompactProposal(client, JSON.stringify({ ...input, approved: true })));
+  assert.deepEqual(calls, [{ name: "reminder_dot_submit_direct", args: {
+    p_reference: input.reference, p_case_id: "c", p_purchase_id: "b", p_participant_id: "u",
+    p_card_id: "t", p_amount: 120.21, p_paid_at: input.paid_at,
+  } }]);
+  const preview = { applications: [{ installment_number: 1, amount_cents: 12021 }] };
+  await decideDirectProposal(client, { id: "p", revision: 2, preview }, "approved", false);
+  assert.deepEqual(calls[1], { name: "reminder_dot_direct_decide", args: {
+    p_proposal_id: "p", p_revision: 2, p_expected_preview: preview, p_decision: "approved", p_distinct: false,
+  } });
 });
 
 test("la entrada compacta de depósitos mantiene la RPC mixta", async () => {

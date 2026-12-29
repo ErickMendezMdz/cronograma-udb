@@ -2,11 +2,17 @@ import type {
   CreditCard,
   InstallmentCoverage,
   InstallmentRow,
+  NewPaymentInput,
   ParticipantBalance,
   SharedCase,
   SharedParticipant,
   SharedPurchase,
 } from "@/features/recordatorios/types";
+
+export function usesDistributedPayment(input: NewPaymentInput, sharedCase?: SharedCase) {
+  return input.route === "direct_card"
+    || !!sharedCase?.managed?.some(item => item.participant_id === input.participantId);
+}
 
 export function localDateValue(date = new Date()) {
   const year = date.getFullYear();

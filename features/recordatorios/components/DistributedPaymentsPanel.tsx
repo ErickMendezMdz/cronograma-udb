@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/Button";
 import type { NewPaymentInput, SavingsAccount, SharedCase } from "@/features/recordatorios/types";
-import { formatMoney, localDateValue } from "@/features/recordatorios/utils";
+import { formatMoney, getInstallmentCoverage, localDateValue } from "@/features/recordatorios/utils";
 import { confirmManual, directManualPayment, listCardHistory, listReceipts, payManualCard, previewManual, receiptHistory, reverseManual,
   type CardHistoryRow, type DistributionTarget, type ReceiptHistoryRow, type ReceiptPlan, type ReceiptRequest, type ReceiptSummary } from "@/features/recordatorios/services/remindersService";
 
@@ -82,13 +82,23 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
   function selectTarget(target: Draft, change: (next: Draft) => void) {
     const c = cases.find((item) => item.id === target.case_id);
     const purchase = c?.purchases.find((item) => item.id === target.purchase_id);
+    const purchases = directMode
+      ? c?.purchases.filter(item => item.cardId && item.cardId === initial?.cardId &&
+          item.shares.some(share => share.participantId === target.participant_id && share.amount > 0))
+      : c?.purchases;
     return <>
-      <label>Caso<select className={field} value={target.case_id} onChange={(e) => change({ ...blank(e.target.value), amount: target.amount })}><option value="">Seleccionar</option>{cases.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
-      <label>Compra<select className={field} value={target.purchase_id} onChange={(e) => change({ ...target, purchase_id: e.target.value })}><option value="">Seleccionar</option>{c?.purchases.map((item) => <option key={item.id} value={item.id}>{item.description}</option>)}</select></label>
-      <label>Responsable<select className={field} value={target.participant_id} onChange={(e) => change({ ...target, participant_id: e.target.value })}><option value="">Seleccionar</option>{c?.participants.filter((p) => !purchase || purchase.shares.some((s) => s.participantId === p.id)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <label>Caso<select className={field} disabled={directMode} value={target.case_id} onChange={(e) => change({ ...blank(e.target.value), amount: target.amount })}><option value="">Seleccionar</option>{cases.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+      <label>Compra<select className={field} value={target.purchase_id} onChange={(e) => change({ ...target, purchase_id: e.target.value })}><option value="">Seleccionar</option>{purchases?.map((item) => <option key={item.id} value={item.id}>{item.description}</option>)}</select></label>
+      <label>Responsable<select className={field} disabled={directMode} value={target.participant_id} onChange={(e) => change({ ...target, participant_id: e.target.value })}><option value="">Seleccionar</option>{c?.participants.filter((p) => !purchase || purchase.shares.some((s) => s.participantId === p.id)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label>Importe<input className={field} type="number" min="0.01" step="0.01" value={target.amount || ""} onChange={(e) => change({ ...target, amount: Number(e.target.value) })} /></label>
     </>;
   }
+  const directTarget = directMode ? targets[0] : undefined;
+  const directQuotas = initialCase && directTarget?.purchase_id
+    ? getInstallmentCoverage(initialCase).filter(row => row.purchaseId === directTarget.purchase_id)
+      .map(row => ({ ...row, pending: row.participantCoverage[directTarget.participant_id]?.pendingCents }))
+      .filter(row => row.pending > 0)
+    : [];
   const displayPlan = (value: ReceiptPlan) => <div className="space-y-2 text-sm">
     <p>Asignación {formatMoney(value.applied_cents / 100)} · Recuperación {formatMoney(value.recovered_cents / 100)} · Remanente {formatMoney(value.remaining_cents / 100)}</p>
     {value.available_cents !== undefined && <p>Disponible antes del reparto {formatMoney(value.available_cents / 100)}</p>}
@@ -103,13 +113,16 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
       <h3 className="font-semibold">Pago directo del responsable a su tarjeta</h3>
       <p>Elegí la compra y el responsable. Se aplica desde la primera cuota pendiente y se registra el abono real, sin crear un ingreso bancario.</p>
       <div className="grid gap-2 sm:grid-cols-2">{selectTarget(targets[0] ?? blank(initialCaseId), (next) => setTargets([next]))}</div>
-      <Button disabled={busy || !targets[0]?.purchase_id} onClick={() => { if (!window.confirm("¿Confirmar pago directo ya realizado por el responsable?")) return; void run(async () => {
+      <p>{date} {notes && "· " + notes}</p>
+      {directQuotas.map(row => <p key={row.number}>
+        Cuota {row.number} · {row.dueDate} · Pendiente {formatMoney(row.pending / 100)}
+      </p>)}
+      <Button disabled={busy || !targets[0]?.purchase_id || !(targets[0].amount > 0)} onClick={() => { if (!window.confirm("¿Confirmar pago directo ya realizado por el responsable?")) return; void run(async () => {
         const target = targets[0];
-        const card = cases.find((c) => c.id === target.case_id)?.purchases.find((p) => p.id === target.purchase_id)?.cardId;
-        const result = await directManualPayment(supabase, ownerId, { p_case_id: target.case_id, p_purchase_id: target.purchase_id, p_participant_id: target.participant_id, p_card_id: initial?.cardId ?? card, p_amount: target.amount, p_paid_at: date, p_notes: notes });
+        const result = await directManualPayment(supabase, ownerId, { p_case_id: target.case_id, p_purchase_id: target.purchase_id, p_participant_id: target.participant_id, p_card_id: initial?.cardId, p_amount: target.amount, p_paid_at: date, p_notes: notes });
         if (result.error) throw new Error(result.error.message); setDirectMode(false); setTargets([]); setAmount(""); setMessage("Pago directo confirmado."); await refresh();
       }); }}>Confirmar pago directo</Button>
-      <Button variant="secondary" onClick={() => setDirectMode(false)}>Registrar recepción en cuenta</Button>
+      <Button variant="secondary" disabled={busy} onClick={onClose}>Cancelar pago directo</Button>
     </div>}
     {!directMode && <div className="space-y-3">
       <h3 className="font-semibold">{receipt ? `Distribuir recepción de ${receipt.payer_name}` : "Registrar dinero recibido"}</h3>
@@ -138,7 +151,7 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
         })}>Confirmar {receipt ? "distribución" : "recepción"}</Button> : <p>La propuesta requiere ajustar los datos antes de confirmar.</p>}
       </div>}
     </div>}
-    <div className="space-y-3 border-t border-slate-700 pt-4">
+    {!directMode && <div className="space-y-3 border-t border-slate-700 pt-4">
       <h3 className="font-semibold">Adelanto propio a tarjeta</h3>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{selectTarget(advance, setAdvance)}
         <label>Cuota<input className={field} type="number" min="1" value={advanceQuota} onChange={(e) => setAdvanceQuota(Number(e.target.value))} /></label>
@@ -148,7 +161,7 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
         const result = await payManualCard(supabase, ownerId, { p_case_id: advance.case_id, p_purchase_id: advance.purchase_id, p_participant_id: advance.participant_id, p_installment_number: advanceQuota, p_application_id: null, p_amount: advance.amount, p_paid_at: cardDate, p_notes: "" });
         if (result.error) throw new Error(result.error.message); setMessage("Adelanto registrado."); setAdvance(blank(initialCaseId)); await refresh();
       }); }}>Registrar adelanto</Button>
-    </div>
+    </div>}
     <div className="space-y-3 border-t border-slate-700 pt-4">
       <h3 className="font-semibold">Historial de recepciones</h3>
       <Button variant="secondary" disabled={busy} onClick={() => run(() => fetchReceipts())}>Consultar recepciones</Button>

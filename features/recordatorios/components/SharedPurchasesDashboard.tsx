@@ -13,7 +13,7 @@ import { InstallmentCaseForm } from "@/features/recordatorios/components/Install
 import { PersonBalancesView } from "@/features/recordatorios/components/PersonBalancesView";
 import { useSharedPurchases } from "@/features/recordatorios/hooks/useSharedPurchases";
 import { getPersonBalances } from "@/features/recordatorios/personBalances";
-import { caseTotals, formatDate, formatMoney, getParticipantBalances } from "@/features/recordatorios/utils";
+import { caseTotals, formatDate, formatMoney, getParticipantBalances, usesDistributedPayment } from "@/features/recordatorios/utils";
 
 export function SharedPurchasesDashboard() {
   const [proposals, setProposals] = useState(false);
@@ -42,7 +42,7 @@ export function SharedPurchasesDashboard() {
 
   const registerPayment = async (input: NewPaymentInput) => {
     const c = data.cases.find((item) => item.id === input.caseId);
-    if (c?.managed?.some((item) => item.participant_id === input.participantId)) {
+    if (usesDistributedPayment(input, c)) {
       setManual({ initial: input, caseId: input.caseId });
       return false;
     }

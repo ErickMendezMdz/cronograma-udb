@@ -30,6 +30,27 @@ export async function loadDotObligations(client: SupabaseClient) {
 export const loadDotSpotify = (client: SupabaseClient, reviewer = false) =>
   rpc<SpotifyPending[]>(client, reviewer ? "reminder_dot_spotify_review_snapshot" : "reminder_dot_spotify_snapshot");
 
+export type DirectCard = { purchase_id: string; card_id: string; name: string };
+export type DirectProposal = {
+  id: string; revision: number; reference: string; amount: number; paid_at: string; payment_id: string | null;
+  status: "pending" | "approved" | "rejected" | "review_required";
+  preview: {
+    title: string; description: string; participant: string; card: string; issue: string | null;
+    applications: ReceiptPlan["applications"];
+    duplicates: { id: string; date: string; amount: number; route: string; same_reference: boolean }[];
+  };
+};
+
+export const loadDotDirectCards = (client: SupabaseClient) =>
+  rpc<DirectCard[]>(client, "reminder_dot_direct_cards");
+export const listDirectProposals = (client: SupabaseClient, offset: number) =>
+  rpc<DirectProposal[]>(client, "reminder_dot_direct_list", { p_offset: offset });
+export const decideDirectProposal = (client: SupabaseClient, proposal: DirectProposal, decision: "approved" | "rejected", distinct: boolean) =>
+  rpc<DirectProposal>(client, "reminder_dot_direct_decide", {
+    p_proposal_id: proposal.id, p_revision: proposal.revision, p_expected_preview: proposal.preview,
+    p_decision: decision, p_distinct: distinct,
+  });
+
 export function parseCompactDeposit(text: string): { reference: string; email: string; request: DotReceiptRequest } {
   const value: unknown = JSON.parse(text);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Ingresá un único depósito.");
@@ -44,7 +65,7 @@ export function parseCompactDeposit(text: string): { reference: string; email: s
 }
 export function submitDotProposal(client: SupabaseClient, reference: string, email: string, request: DotReceiptRequest) {
   const { p_spotify_targets = [], ...receipt } = request;
-  return rpc<{ proposal_id: string; status: string }>(client, p_spotify_targets.length ? "reminder_dot_submit_mixed" : "reminder_dot_submit",
+  return rpc<{ proposal_id: string; status: DotProposal["status"] }>(client, p_spotify_targets.length ? "reminder_dot_submit_mixed" : "reminder_dot_submit",
     { p_reference: reference, p_email_message_id: email || null, ...receipt, ...(p_spotify_targets.length ? { p_spotify_targets } : {}) });
 }
 export const listDotProposals = (client: SupabaseClient, offset: number) =>
@@ -98,6 +119,21 @@ export const getPurchaseProposal = (client: SupabaseClient, id: string) =>
 
 export async function submitCompactProposal(client: SupabaseClient, text: string) {
   const input = JSON.parse(text);
+  if (input?.kind === "direct_card") {
+    const fields = input;
+    const keys = ["reference", "case_id", "purchase_id", "participant_id", "card_id", "paid_at"];
+    if (Object.keys(fields).some(key => !keys.includes(key) && key !== "amount" && key !== "kind")
+      || keys.some(key => typeof fields[key] !== "string" || !fields[key].trim())
+      || typeof fields.amount !== "number" || !Number.isFinite(fields.amount) || fields.amount <= 0) {
+      throw new Error("Indicá la referencia, el caso, la compra, el responsable, la tarjeta, la fecha y el monto del pago directo.");
+    }
+    const result = await rpc<{ proposal_id: string; status: DotProposal["status"]; applications: ReceiptPlan["applications"] }>(
+      client, "reminder_dot_submit_direct", {
+        p_reference: fields.reference, p_case_id: fields.case_id, p_purchase_id: fields.purchase_id,
+        p_participant_id: fields.participant_id, p_card_id: fields.card_id, p_paid_at: fields.paid_at, p_amount: fields.amount,
+      });
+    return { kind: "direct_card" as const, result };
+  }
   if (input?.kind !== "purchase") {
     const deposit = parseCompactDeposit(text);
     const result = await submitDotProposal(client, deposit.reference, deposit.email, deposit.request);

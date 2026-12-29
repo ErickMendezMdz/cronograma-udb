@@ -376,3 +376,43 @@ renderizado estático y RPC simuladas.
    update reminder_dot_private.purchase_permissions set active=false
    where dot_id='UUID_DE_DOT'::uuid returning active;
    ```
+
+## Pagos directos a TC
+
+La migración [recordatorios_dot_directos.sql](../../recordatorios_dot_directos.sql)
+requiere el flujo financiero manual y la identidad de Dot habilitada. Tras la
+autorización de publicación, aplicar primero la migración y luego publicar
+el portal. El permiso de compras es independiente.
+
+En `/prestamos`, Dot consulta obligaciones y elige «Preparar pago directo a
+TC». El botón completa los identificadores y sugiere el saldo de la cuota.
+Dot debe verificar fecha y monto y completar la referencia del comprobante.
+También puede usar la entrada compacta con este formato.
+
+```json
+{
+  "kind": "direct_card",
+  "reference": "FICTICIO-01",
+  "case_id": "UUID_DEL_CASO",
+  "purchase_id": "UUID_DE_LA_COMPRA",
+  "participant_id": "UUID_DEL_RESPONSABLE",
+  "card_id": "UUID_DE_LA_TARJETA",
+  "amount": 120.21,
+  "paid_at": "2026-12-20"
+}
+```
+
+El servidor asigna el monto desde la primera cuota pendiente. La referencia
+se normaliza por propietario y tarjeta. Repetir los mismos datos devuelve la
+misma propuesta. En «Propuestas de Dot», Erick revisa fecha, referencia,
+responsable, tarjeta, compra y cuotas. Si el reparto cambió, debe aprobar la
+nueva revisión. Las coincidencias por fecha y monto requieren confirmar que
+se trata de otro pago. Una referencia idéntica en un pago previo bloquea
+la aprobación. El ID de la propuesta identifica la operación financiera.
+
+Pruebas con los binarios locales de PostgreSQL y datos ficticios.
+
+```bash
+bash supabase/tests/validate_recordatorios_migration.sh --dot-directos
+node --test features/recordatorios/tests/*.test.mjs
+```
