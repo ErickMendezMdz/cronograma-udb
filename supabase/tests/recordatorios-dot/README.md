@@ -384,10 +384,38 @@ requiere el flujo financiero manual y la identidad de Dot habilitada. Tras la
 autorización de publicación, aplicar primero la migración y luego publicar
 el portal. El permiso de compras es independiente.
 
+Para el reparto entre compras, aplicar después de la migración inicial
+[recordatorios_dot_directos_multiple.sql](../../recordatorios_dot_directos_multiple.sql)
+antes de publicar el portal actualizado. El formato anterior de una compra
+sigue disponible. La nueva RPC admite entre 1 y 50 compras de la misma tarjeta.
+
 En `/prestamos`, Dot consulta obligaciones y elige «Preparar pago directo a
 TC». El botón completa los identificadores y sugiere el saldo de la cuota.
 Dot debe verificar fecha y monto y completar la referencia del comprobante.
-También puede usar la entrada compacta con este formato.
+Para agregar otra compra de la misma tarjeta, elegir «Agregar compra al pago».
+Verificar los importes en la entrada compacta y enviar una única propuesta.
+Ejemplo con identificadores ficticios que deben sustituirse por los del portal.
+
+```json
+{
+  "kind": "direct_card",
+  "reference": "TC-133",
+  "card_id": "UUID_DE_LA_TARJETA",
+  "amount": 133.34,
+  "paid_at": "2026-12-22",
+  "targets": [
+    {"case_id": "UUID_DEL_CASO", "purchase_id": "UUID_CARTERA", "participant_id": "UUID_ERICK", "amount": 120.21},
+    {"case_id": "UUID_DEL_CASO", "purchase_id": "UUID_GALVANISSA", "participant_id": "UUID_ERICK", "amount": 13.13}
+  ]
+}
+```
+
+Cada compra aparece una sola vez. La suma debe coincidir con el total en
+centavos. El orden de las compras no afecta los reintentos. Cambiar un importe
+o destino con la misma referencia genera un conflicto. La aprobación registra
+una operación con un aporte por caso y responsable. Un fallo en cualquier
+cuota revierte toda la transferencia. El formato original para una compra
+también se admite.
 
 ```json
 {

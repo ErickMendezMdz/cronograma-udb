@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { NewPurchaseInput } from "@/features/recordatorios/types";
-import { assembleReminderData, type ReminderDataRows, type ReceiptRequest, type ReceiptPlan } from "@/features/recordatorios/services/remindersService";
+import { assembleReminderData, type DistributionTarget, type ReminderDataRows, type ReceiptRequest, type ReceiptPlan } from "@/features/recordatorios/services/remindersService";
 
 export type SpotifyTarget = { member_id: string; billing_month: string; amount: number };
 export type SpotifyPending = { member_id: string; name: string; billing_month: string; due_cents: number; paid_cents: number; pending_cents: number };
@@ -35,7 +35,8 @@ export type DirectProposal = {
   id: string; revision: number; reference: string; amount: number; paid_at: string; payment_id: string | null;
   status: "pending" | "approved" | "rejected" | "review_required";
   preview: {
-    title: string; description: string; participant: string; card: string; issue: string | null;
+    title?: string; description?: string; participant?: string; card?: string; issue: string | null;
+    purchases?: { title: string; description: string; participant: string; purchase_id: string; amount_cents: number }[];
     applications: ReceiptPlan["applications"];
     duplicates: { id: string; date: string; amount: number; route: string; same_reference: boolean }[];
   };
@@ -120,17 +121,31 @@ export const getPurchaseProposal = (client: SupabaseClient, id: string) =>
 export async function submitCompactProposal(client: SupabaseClient, text: string) {
   const input = JSON.parse(text);
   if (input?.kind === "direct_card") {
-    const fields = input;
-    const keys = ["reference", "case_id", "purchase_id", "participant_id", "card_id", "paid_at"];
-    if (Object.keys(fields).some(key => !keys.includes(key) && key !== "amount" && key !== "kind")
-      || keys.some(key => typeof fields[key] !== "string" || !fields[key].trim())
-      || typeof fields.amount !== "number" || !Number.isFinite(fields.amount) || fields.amount <= 0) {
+    const multiple = "targets" in input;
+    const ids = ["case_id", "purchase_id", "participant_id"] as const;
+    const required = ["reference", "card_id", "paid_at", ...(multiple ? [] : ids)];
+    const allowed = [...required, "amount", "kind", ...(multiple ? ["targets"] : [])];
+    if (Object.keys(input).some(key => !allowed.includes(key))
+      || required.some(key => typeof input[key] !== "string" || !input[key].trim())
+      || !Number.isFinite(input.amount) || input.amount <= 0) {
       throw new Error("Indicá la referencia, el caso, la compra, el responsable, la tarjeta, la fecha y el monto del pago directo.");
     }
+    const fields = { p_reference: input.reference, p_card_id: input.card_id, p_paid_at: input.paid_at, p_amount: input.amount };
+    if (multiple) {
+      if (!Array.isArray(input.targets) || !input.targets.length || input.targets.length > 50
+        || input.targets.some((target: DistributionTarget) => !target || typeof target !== "object"
+          || Object.keys(target).some(key => ![...ids, "amount"].includes(key))
+          || ids.some(key => typeof target[key] !== "string" || !target[key].trim())
+          || !Number.isFinite(target.amount) || target.amount <= 0)) {
+        throw new Error("Indicá un caso, una compra, un responsable y un importe por destino.");
+      }
+      const total = input.targets.reduce((sum: number, target: DistributionTarget) => sum + Math.round(target.amount * 100), 0);
+      if (total !== Math.round(input.amount * 100)) throw new Error("El reparto debe sumar el total transferido.");
+    }
     const result = await rpc<{ proposal_id: string; status: DotProposal["status"]; applications: ReceiptPlan["applications"] }>(
-      client, "reminder_dot_submit_direct", {
-        p_reference: fields.reference, p_case_id: fields.case_id, p_purchase_id: fields.purchase_id,
-        p_participant_id: fields.participant_id, p_card_id: fields.card_id, p_paid_at: fields.paid_at, p_amount: fields.amount,
+      client, multiple ? "reminder_dot_submit_direct_multi" : "reminder_dot_submit_direct",
+      multiple ? { ...fields, p_targets: input.targets } : {
+        ...fields, p_case_id: input.case_id, p_purchase_id: input.purchase_id, p_participant_id: input.participant_id,
       });
     return { kind: "direct_card" as const, result };
   }

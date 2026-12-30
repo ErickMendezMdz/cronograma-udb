@@ -54,6 +54,22 @@ test("Dot propone un pago directo sin cuenta y el propietario aprueba la revisi�
   } });
 });
 
+test("una transferencia a TC se envía completa y rechaza una suma distinta", async () => {
+  const calls = [];
+  const client = { async rpc(name, args) { calls.push({ name, args }); return { data: { status: "pending" } }; } };
+  const targets = [
+    { case_id: "c", purchase_id: "cartera", participant_id: "u", amount: 120.21 },
+    { case_id: "c", purchase_id: "galvanissa", participant_id: "u", amount: 13.13 },
+  ];
+  const input = { kind: "direct_card", reference: "TC-133", card_id: "t", paid_at: "2026-12-22", amount: 133.34, targets };
+  await submitCompactProposal(client, JSON.stringify(input));
+  await assert.rejects(submitCompactProposal(client, JSON.stringify({ ...input, amount: 133.35 })));
+  await assert.rejects(submitCompactProposal(client, JSON.stringify({ ...input, case_id: "c" })));
+  assert.deepEqual(calls, [{ name: "reminder_dot_submit_direct_multi", args: {
+    p_reference: "TC-133", p_card_id: "t", p_paid_at: "2026-12-22", p_amount: 133.34, p_targets: targets,
+  } }]);
+});
+
 test("la entrada compacta de depósitos mantiene la RPC mixta", async () => {
   const calls = [];
   const client = { async rpc(name, args) { calls.push({ name, args }); return { data: { status: "pending" } }; } };

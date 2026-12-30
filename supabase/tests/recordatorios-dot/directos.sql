@@ -55,6 +55,11 @@ set role authenticated;
 select set_config('request.jwt.claim.sub',fixture.id(2)::text,false);
 select fixture.assert_true(public.reminder_dot_direct_list()='[]','Otro propietario no ve el borrador');
 select fixture.expect_error('Otro propietario no aprueba','42501',$$select fixture.direct_decide(fixture.draft(401))$$);
+reset role;
+-- Una propuesta pendiente de la versión anterior se puede aprobar sin recrearla.
+\ir ../../recordatorios_dot_directos_multiple.sql
+\ir ../../recordatorios_dot_directos_multiple.sql
+set role authenticated;
 select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
 select fixture.assert_true(not exists(select from public.reminder_shared_payments where case_id=fixture.id(402))
   and not exists(select from public.reminder_card_applications where case_id=fixture.id(402))
@@ -124,4 +129,115 @@ update reminder_dot_private.identities set active=false where dot_id=fixture.id(
 set role authenticated;
 select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
 select fixture.expect_error('Acceso revocado','42501',$$select fixture.direct_decide(fixture.direct_review('ficticio-05'))$$);
+reset role;
+
+-- Segunda transferencia sobre un caso ficticio sin historial.
+update reminder_dot_private.identities set active=true where dot_id=fixture.id(3);
+insert into public.reminder_shared_cases(id,owner_id,title,case_type)
+values(fixture.id(501),fixture.id(1),'Compras de Erick','installment');
+insert into public.reminder_case_participants(id,owner_id,case_id,name)
+values(fixture.id(502),fixture.id(1),fixture.id(501),'Erick');
+insert into public.reminder_shared_purchases(id,owner_id,case_id,card_id,description,purchase_date,
+  amount,first_opportunity,second_opportunity,installment_count,first_installment_date)
+values
+  (fixture.id(503),fixture.id(1),fixture.id(501),fixture.id(401),'Compra de cartera','2026-11-20',
+    240.42,'2026-12-15','2027-01-15',2,'2026-12-15'),
+  (fixture.id(504),fixture.id(1),fixture.id(501),fixture.id(401),'Galvanissa','2026-11-21',
+    26.26,'2026-12-15','2027-01-15',2,'2026-12-15'),
+  (fixture.id(505),fixture.id(1),fixture.id(501),fixture.id(21),'Otra tarjeta','2026-11-21',
+    26.26,'2026-12-15','2027-01-15',2,'2026-12-15');
+insert into public.reminder_purchase_shares(owner_id,purchase_id,participant_id,amount)
+values (fixture.id(1),fixture.id(503),fixture.id(502),240.42),
+       (fixture.id(1),fixture.id(504),fixture.id(502),26.26),
+       (fixture.id(1),fixture.id(505),fixture.id(502),26.26);
+
+create function fixture.targets() returns jsonb language sql as $$
+  select jsonb_build_array(
+    jsonb_build_object('case_id',fixture.id(501),'purchase_id',fixture.id(503),'participant_id',fixture.id(502),'amount',120.21),
+    jsonb_build_object('case_id',fixture.id(501),'purchase_id',fixture.id(504),'participant_id',fixture.id(502),'amount',13.13))
+$$;
+create function fixture.transfer(p_ref text,p_targets jsonb default fixture.targets(),p_amount numeric default 133.34)
+returns jsonb language sql as $$
+  select public.reminder_dot_submit_direct_multi(p_ref,fixture.id(401),p_amount,'2026-12-22',p_targets)
+$$;
+create function fixture.fail_second_card() returns trigger language plpgsql as $$
+begin
+  if new.purchase_id=fixture.id(504) then raise exception 'Fallo simulado al aplicar el segundo abono'; end if;
+  return new;
+end $$;
+create trigger fail_second_card before insert on public.reminder_card_applications
+  for each row execute function fixture.fail_second_card();
+set role reminder_dot;
+select set_config('request.jwt.claim.sub',fixture.id(3)::text,false);
+select fixture.expect_error('Suma incorrecta','22023',$$select fixture.transfer('suma',fixture.targets(),133.33)$$);
+select fixture.expect_error('Compra repetida','22023',$$select fixture.transfer('repetida',
+  jsonb_set(fixture.targets(),'{1,purchase_id}',to_jsonb(fixture.id(503))))$$);
+select fixture.expect_error('Otra tarjeta','22023',$$select fixture.transfer('tarjeta',
+  jsonb_set(fixture.targets(),'{1,purchase_id}',to_jsonb(fixture.id(505))))$$);
+select fixture.expect_error('Exceso en una compra aunque alcance el saldo global','22023',$$select fixture.transfer('exceso',
+  jsonb_set(jsonb_set(fixture.targets(),'{0,amount}','100'),'{1,amount}','33.34'))$$);
+select fixture.expect_error('Fracción de centavo en el reparto','22023',$$select fixture.transfer('centavos',
+  jsonb_set(jsonb_set(fixture.targets(),'{0,amount}','120.211'),'{1,amount}','13.129'))$$);
+insert into fixture.drafts values(501,fixture.transfer(' TC-133 '));
+select fixture.assert_true(fixture.draft(501)=fixture.transfer('tc-133',jsonb_build_array(fixture.targets()->1,fixture.targets()->0))
+  and fixture.draft(501)->'applications' @> '[{"amount_cents":12021,"installment_number":1},{"amount_cents":1313,"installment_number":1}]',
+  'Una referencia y reparto idéntico incluso con el orden invertido');
+select fixture.expect_error('Misma referencia y total con otro reparto','PT409',$$select fixture.transfer('tc-133',
+  jsonb_set(jsonb_set(fixture.targets(),'{0,amount}','120.20'),'{1,amount}','13.14'))$$);
+select fixture.expect_error('La referencia no se puede reutilizar con una sola compra','PT409',$$
+  select public.reminder_dot_submit_direct('tc-133',fixture.id(501),fixture.id(503),fixture.id(502),fixture.id(401),133.34,'2026-12-22')$$);
+select fixture.expect_error('Dot no ejecuta la transferencia','42501',$$select fixture.direct_decide(fixture.draft(501))$$);
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(2)::text,false);
+select fixture.expect_error('Otro usuario no aprueba','42501',$$select fixture.direct_decide(fixture.draft(501))$$);
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+insert into fixture.drafts values(502,fixture.direct_review('tc-133'));
+select fixture.expect_error('Fallo al abonar la segunda compra','P0001',$$select fixture.direct_decide(fixture.draft(502))$$);
+select fixture.assert_true(fixture.direct_review('tc-133')->>'status'='pending'
+  and not exists(select from public.reminder_shared_payments where case_id=fixture.id(501))
+  and not exists(select from public.reminder_card_applications where case_id=fixture.id(501))
+  and not exists(select from public.reminder_obligation_applications where case_id=fixture.id(501))
+  and not exists(select from public.reminder_fund_allocations where case_id=fixture.id(501))
+  and not exists(select from public.reminder_financial_operations where id=(fixture.draft(502)->>'id')::uuid),
+  'El fallo revierte la operación completa');
+reset role;
+drop trigger fail_second_card on public.reminder_card_applications;
+set role authenticated;
+insert into fixture.drafts values(503,fixture.direct_decide(fixture.draft(502)));
+select fixture.assert_true(fixture.draft(503)->>'status'='approved' and fixture.direct_decide(fixture.draft(502))=fixture.draft(503)
+  and (select count(*)=1 and sum(amount)=133.34 from public.reminder_shared_payments
+    where case_id=fixture.id(501) and card_id=fixture.id(401) and route='direct_card' and account_id is null
+      and receipt_id is null and notes='tc-133' and operation_id=(fixture.draft(503)->>'id')::uuid)
+  and (select count(*)=2 and sum(amount)=133.34 and count(distinct operation_id)=1
+    from public.reminder_card_applications where case_id=fixture.id(501) and card_id=fixture.id(401))
+  and (select count(*)=2 and sum(amount)=133.34 from public.reminder_fund_allocations where case_id=fixture.id(501))
+  and (select count(*)=2 and sum(amount)=133.34 from public.reminder_obligation_applications where case_id=fixture.id(501))
+  and (select count(*)=:initial_receipts from public.reminder_payment_receipts),
+  'Una aprobación, un aporte de $133.34, un solo abono total y cero recepciones nuevas');
+select fixture.assert_true(public.reminder_financial_snapshot(fixture.id(1))->'coverage' @> jsonb_build_array(
+  jsonb_build_object('purchase_id',fixture.id(503),'installment_number',1,'received_cents',12021,'card_cents',12021),
+  jsonb_build_object('purchase_id',fixture.id(504),'installment_number',1,'received_cents',1313,'card_cents',1313)),
+  'Cartera $120.21 y Galvanissa $13.13, ambas cuotas de diciembre');
+set role reminder_dot;
+select set_config('request.jwt.claim.sub',fixture.id(3)::text,false);
+select fixture.assert_true(fixture.transfer('tc-133')->>'status'='approved'
+  and fixture.transfer('tc-133')->>'proposal_id'=fixture.draft(501)->>'proposal_id',
+  'Reintento tras perder la respuesta conserva la propuesta y el pago');
+reset role;
+
+-- Un cambio en la segunda compra invalida el reparto entero, sin tocar la primera.
+set role reminder_dot;
+select fixture.transfer('tc-cambio');
+reset role;
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+insert into fixture.drafts values(504,fixture.direct_review('tc-cambio'));
+select public.reminder_direct_participant_payment(fixture.id(1),fixture.id(506),fixture.id(501),
+  fixture.id(504),fixture.id(502),fixture.id(401),1,'2026-12-23','manual-02');
+insert into fixture.drafts values(505,fixture.direct_decide(fixture.draft(504)));
+select fixture.assert_true(fixture.draft(505)->>'status'='review_required'
+  and fixture.draft(505)->'preview'->>'issue' is not null
+  and (select sum(amount)=120.21 from public.reminder_card_applications where purchase_id=fixture.id(503))
+  and (select sum(amount)=14.13 from public.reminder_card_applications where purchase_id=fixture.id(504)),
+  'Saldo cambiado en la segunda compra impide aplicar la primera');
 reset role;

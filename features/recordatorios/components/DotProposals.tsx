@@ -107,6 +107,20 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   const [email, setEmail] = useState("");
   const [filter, setFilter] = useState("");
   const action = useAction();
+  function addDirectTarget(card: DirectCard, target: DistributionTarget) {
+    const draft = compact ? JSON.parse(compact) : null;
+    if (draft?.kind !== "direct_card" || draft.card_id !== card.card_id || !Array.isArray(draft.targets)) {
+      throw new Error("Primero prepará un pago directo para esta tarjeta.");
+    }
+    if (draft.targets.some((item: DistributionTarget) => item.purchase_id === target.purchase_id)) {
+      throw new Error("Esta compra ya está en el pago. Ajustá el importe en la entrada compacta.");
+    }
+    const targets = [...draft.targets, target];
+    const amount = targets.reduce((sum, item) => sum + Math.round(item.amount * 100), 0) / 100;
+    setDirectResult([]);
+    setCompact(JSON.stringify({ ...draft, amount, targets }, null, 2));
+    compactField.current?.focus();
+  }
   return <div className="space-y-4">
     <div className="flex justify-between gap-3"><h1 className="text-2xl font-semibold">Acceso de Dot</h1><Link className="underline" href="/pretty-escritorio">Pretty Salon</Link><Button variant="secondary" onClick={() => action.run(async () => { await client.auth.signOut(); router.replace("/login"); })}>Salir</Button></div>
     <section className={panel}>
@@ -132,10 +146,12 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
             <Button variant="secondary" type="button" disabled={action.busy || !!issue} onClick={() => setRequest(current => ({ ...current, p_targets: [...current.p_targets.filter(item => !(item.purchase_id === target.purchase_id && item.participant_id === target.participant_id)), target] }))}>Agregar al borrador</Button>
             {card && <Button variant="secondary" type="button" disabled={action.busy || !!issue} onClick={() => {
               setDirectResult([]);
-              setCompact(JSON.stringify({ kind: "direct_card", reference: "", ...target,
+              setCompact(JSON.stringify({ kind: "direct_card", reference: "", amount: target.amount, targets: [target],
                 card_id: card.card_id, paid_at: localDateValue() }, null, 2));
               compactField.current?.focus();
             }}>Preparar pago directo a TC</Button>}
+            {card && <Button variant="secondary" type="button" disabled={action.busy || !!issue || !compact}
+              onClick={() => action.run(async () => addDirectTarget(card, target))}>Agregar compra al pago</Button>}
           </div>;
         })))}
         <h3 className="font-semibold">Spotify Familiar</h3>
@@ -161,8 +177,8 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
       <h2 className="text-lg font-semibold">Entrada compacta</h2>
       <details>
         <summary>Pago directo a TC</summary>
-        <p>Completá la referencia y la fecha del pago. El servidor distribuye el monto desde la primera cuota pendiente de la compra.</p>
-        <pre className="whitespace-pre-wrap break-all text-xs">{'{"kind":"direct_card","reference":"...","case_id":"...","purchase_id":"...","participant_id":"...","card_id":"...","paid_at":"AAAA-MM-DD","amount":120.21}'}</pre>
+        <p>Completá la referencia, la fecha y el monto total. Distribuí el total entre compras de la misma tarjeta. Cada importe cubre las cuotas más antiguas de su compra.</p>
+        <pre className="whitespace-pre-wrap break-all text-xs">{'{"kind":"direct_card","reference":"...","card_id":"...","paid_at":"AAAA-MM-DD","amount":133.34,"targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":120.21},{"case_id":"...","purchase_id":"...","participant_id":"...","amount":13.13}]}'}</pre>
       </details>
       {catalog && <details>
         <summary className="cursor-pointer">Tarjetas y casos para compras solicitadas por Erick</summary>
@@ -172,7 +188,9 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
       </details>}
       <label>Propuesta (JSON)<textarea ref={compactField} className={field+" min-h-40 font-mono text-xs"} value={compact} onChange={e => { setCompact(e.target.value); setDirectResult([]); }} required placeholder={'{"reference":"...","email_message_id":"","p_account_id":"...","p_payer_name":"...","p_amount":25,"p_received_at":"AAAA-MM-DD","p_notes":"","p_targets":[{"case_id":"...","purchase_id":"...","participant_id":"...","amount":20}],"p_spotify_targets":[{"member_id":"...","billing_month":"AAAA-MM","amount":5}]}'} /></label>
       <Button type="submit" disabled={action.busy}>Preparar propuesta para Erick</Button>
-      {directResult.map(row => <p key={row.installment_number}>Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}</p>)}
+      {directResult.map(row => <p key={row.purchase_id + "/" + row.installment_number}>
+        {labelTarget(data.cases, row)} · Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}
+      </p>)}
     </form>}
     {catalog && <section className={panel}>
       {purchase && <DotPurchaseSummary proposal={purchase} />}
@@ -211,10 +229,14 @@ export function DirectPaymentSummary({ proposal, busy, onDecision }: {
   const pending = status === "pending" || status === "review_required";
   const duplicate = preview.duplicates.some(item => item.same_reference);
   return <article className="space-y-2 rounded-xl bg-slate-950 p-3">
-    <p className="font-semibold">{preview.participant} · {formatMoney(proposal.amount)} · {proposal.paid_at}</p>
-    <p>{preview.title} · {preview.description} · {preview.card}</p>
+    <p className="font-semibold">{preview.card} · {formatMoney(proposal.amount)} · {proposal.paid_at}</p>
     <p className="break-all text-sm">Referencia {proposal.reference} · Revisión {proposal.revision} · {status === "review_required" ? "Revisá los cambios" : statuses[status]}</p>
-    {preview.applications.map(row => <p key={row.installment_number}>
+    {preview.purchases?.map(item => <p key={item.purchase_id}>
+      {item.participant} · {item.title} · {item.description} · {formatMoney(item.amount_cents / 100)}
+    </p>)}
+    {!preview.purchases && preview.description && <p>{preview.participant} · {preview.title} · {preview.description}</p>}
+    {preview.applications.map(row => <p key={row.purchase_id + "/" + row.installment_number}>
+      {preview.purchases && preview.purchases.find(item => item.purchase_id === row.purchase_id)?.description + " · "}
       Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}
     </p>)}
     {preview.issue && <p className="text-amber-200">{preview.issue}</p>}
