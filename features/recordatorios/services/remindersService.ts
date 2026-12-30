@@ -360,7 +360,7 @@ export type DistributionTarget = { case_id: string; purchase_id: string; partici
 export type ReceiptRequest = { p_account_id: string; p_payer_name: string; p_amount: number; p_received_at: string; p_notes: string; p_targets: DistributionTarget[] };
 export type ReceiptPlan = {
   status: string; applied_cents: number; remaining_cents: number; recovered_cents: number; available_cents?: number;
-  applications: { case_id: string; purchase_id: string; participant_id: string; installment_number: number; due_date: string; amount_cents: number; covered_before_cents: number; pending_after_cents: number }[];
+  applications: { case_id: string; purchase_id: string; participant_id: string; installment_number: number; due_date: string; assigned_cents: number; amount_cents: number; covered_before_cents: number; pending_after_cents: number }[];
   issues: { reason: string; target?: { case_id: string; participant_id: string; purchase_id: string } }[];
 };
 export type ReceiptSummary = { id: string; payer_name: string; account_id: string; received_at: string; amount: number; assigned: number; recovered: number; card_paid: number };
@@ -390,7 +390,8 @@ export function receiptHistory(supabase: SupabaseClient, ownerId: string, receip
 }
 
 export function directManualPayment(supabase: SupabaseClient, ownerId: string, input: Record<string, unknown>) {
-  return confirmFinancialOperation(supabase, ownerId, "manual-direct-payment", "reminder_direct_participant_payment", { p_owner_id: ownerId, ...input }, sessionStorage);
+  const rpc = input.p_expected_rounding ? "reminder_direct_rounding_payment" : "reminder_direct_participant_payment";
+  return confirmFinancialOperation(supabase, ownerId, "manual-direct-payment", rpc, { p_owner_id: ownerId, ...input }, sessionStorage);
 }
 export type CardHistoryRow = { id: string; case_id: string; purchase_id: string; participant_id: string; installment_number: number; amount: number; source_type: string; allocated_at: string };
 export function listCardHistory(supabase: SupabaseClient, ownerId: string, offset: number) {

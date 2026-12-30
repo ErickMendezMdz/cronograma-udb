@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/Button";
-import type { NewPaymentInput, SavingsAccount, SharedCase } from "@/features/recordatorios/types";
+import type { NewPaymentInput, RoundingAdjustment, SavingsAccount, SharedCase } from "@/features/recordatorios/types";
 import { formatMoney, getInstallmentCoverage, localDateValue } from "@/features/recordatorios/utils";
 import { confirmManual, directManualPayment, listCardHistory, listReceipts, payManualCard, previewManual, receiptHistory, reverseManual,
   type CardHistoryRow, type DistributionTarget, type ReceiptHistoryRow, type ReceiptPlan, type ReceiptRequest, type ReceiptSummary } from "@/features/recordatorios/services/remindersService";
@@ -25,6 +25,7 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [targets, setTargets] = useState<Draft[]>(initial ? [{ ...blank(initial.caseId), participant_id: initial.participantId, amount: initial.amount }] : []);
   const [directMode, setDirectMode] = useState(initial?.route === "direct_card");
+  const [rounding, setRounding] = useState(false);
   const [cardHistory, setCardHistory] = useState<CardHistoryRow[] | null>(null);
   const [cardOffset, setCardOffset] = useState(0);
   const [receipt, setReceipt] = useState<ReceiptSummary | null>(null);
@@ -99,6 +100,23 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
       .map(row => ({ ...row, pending: row.participantCoverage[directTarget.participant_id]?.pendingCents }))
       .filter(row => row.pending > 0)
     : [];
+  const first = directQuotas[0];
+  const last = directQuotas.at(-1);
+  const actual = Math.round((directTarget?.amount ?? 0) * 100);
+  const delta = actual - (first?.pending ?? 0);
+  let adjustment: RoundingAdjustment | undefined;
+  if (directTarget && first && last && first.number < last.number && Math.abs(delta) === 1) {
+    const source = first.participantCoverage[directTarget.participant_id];
+    const target = last.participantCoverage[directTarget.participant_id];
+    if (!source.receivedCents && !source.cardPaidCents && last.pending > delta && target.pendingToCardCents >= delta) {
+      adjustment = {
+        case_id: directTarget.case_id, purchase_id: directTarget.purchase_id, participant_id: directTarget.participant_id,
+        source_quota: first.number, last_quota: last.number, delta_cents: delta,
+        scheduled_cents: source.dueCents, actual_cents: actual, last_before_cents: target.dueCents,
+        last_after_cents: target.dueCents - delta, last_paid_cents: target.receivedCents, last_card_cents: target.cardPaidCents,
+      };
+    }
+  }
   const displayPlan = (value: ReceiptPlan) => <div className="space-y-2 text-sm">
     <p>Asignación {formatMoney(value.applied_cents / 100)} · Recuperación {formatMoney(value.recovered_cents / 100)} · Remanente {formatMoney(value.remaining_cents / 100)}</p>
     {value.available_cents !== undefined && <p>Disponible antes del reparto {formatMoney(value.available_cents / 100)}</p>}
@@ -112,14 +130,29 @@ export function DistributedPaymentsPanel({ supabase, ownerId, cases, accounts, i
     {directMode && <div className="space-y-3">
       <h3 className="font-semibold">Pago directo del responsable a su tarjeta</h3>
       <p>Elegí la compra y el responsable. Se aplica desde la primera cuota pendiente y se registra el abono real, sin crear un ingreso bancario.</p>
-      <div className="grid gap-2 sm:grid-cols-2">{selectTarget(targets[0] ?? blank(initialCaseId), (next) => setTargets([next]))}</div>
+      <div className="grid gap-2 sm:grid-cols-2">{selectTarget(targets[0] ?? blank(initialCaseId), (next) => {
+        setTargets([next]);
+        setRounding(false);
+      })}</div>
       <p>{date} {notes && "· " + notes}</p>
       {directQuotas.map(row => <p key={row.number}>
         Cuota {row.number} · {row.dueDate} · Pendiente {formatMoney(row.pending / 100)}
       </p>)}
-      <Button disabled={busy || !targets[0]?.purchase_id || !(targets[0].amount > 0)} onClick={() => { if (!window.confirm("¿Confirmar pago directo ya realizado por el responsable?")) return; void run(async () => {
+      {first && actual > 0 && delta !== 0 && <label className="flex gap-2">
+        <input type="checkbox" checked={rounding} disabled={busy} onChange={event => setRounding(event.target.checked)} />
+        La diferencia corresponde al redondeo facturado por el banco
+      </label>}
+      {rounding && (adjustment ? <p>
+        Cuota {adjustment.source_quota} · {formatMoney(adjustment.scheduled_cents / 100)} → {formatMoney(actual / 100)}.
+        Cuota {adjustment.last_quota} · {formatMoney(adjustment.last_before_cents / 100)} → {formatMoney(adjustment.last_after_cents / 100)}.
+      </p> : <p className="text-amber-200">Requiere revisión. Solo se admite un centavo en una cuota sin pagos previos y con otra cuota pendiente.</p>)}
+      <Button disabled={busy || !targets[0]?.purchase_id || !(targets[0].amount > 0) || (rounding && !adjustment)} onClick={() => { if (!window.confirm(rounding ? "¿Confirmar el pago y el ajuste de redondeo mostrado?" : "¿Confirmar pago directo ya realizado por el responsable?")) return; void run(async () => {
         const target = targets[0];
-        const result = await directManualPayment(supabase, ownerId, { p_case_id: target.case_id, p_purchase_id: target.purchase_id, p_participant_id: target.participant_id, p_card_id: initial?.cardId, p_amount: target.amount, p_paid_at: date, p_notes: notes });
+        const result = await directManualPayment(supabase, ownerId, {
+          p_case_id: target.case_id, p_purchase_id: target.purchase_id, p_participant_id: target.participant_id,
+          p_card_id: initial?.cardId, p_amount: target.amount, p_paid_at: date, p_notes: notes,
+          ...(rounding && adjustment ? { p_expected_rounding: adjustment } : {}),
+        });
         if (result.error) throw new Error(result.error.message); setDirectMode(false); setTargets([]); setAmount(""); setMessage("Pago directo confirmado."); await refresh();
       }); }}>Confirmar pago directo</Button>
       <Button variant="secondary" disabled={busy} onClick={onClose}>Cancelar pago directo</Button>

@@ -90,21 +90,24 @@ export function addMonths(value: string, months: number) {
 }
 
 export function getInstallments(sharedCase: SharedCase): InstallmentRow[] {
+  const adjustments = new Map((sharedCase.coverage ?? []).filter(row => row.rounding_cents).map(row => [
+    `${row.purchase_id}/${row.participant_id}/${row.installment_number}`, Number(row.rounding_cents),
+  ]));
   return sharedCase.purchases.flatMap((purchase) => {
     const count = Math.max(1, purchase.installmentCount);
     return Array.from({ length: count }, (_, index) => {
-      const participantAmounts = Object.fromEntries(
-        purchase.shares.map((share) => [
-          share.participantId,
-          installmentCents(Math.round(share.amount * 100), count, index) / 100,
-        ])
-      );
+      let adjustment = 0;
+      const participantAmounts = Object.fromEntries(purchase.shares.map(share => {
+        const delta = adjustments.get(`${purchase.id}/${share.participantId}/${index + 1}`) ?? 0;
+        adjustment += delta;
+        return [share.participantId, (installmentCents(Math.round(share.amount * 100), count, index) + delta) / 100];
+      }));
       return {
         purchaseId: purchase.id,
         purchaseDescription: purchase.description,
         cardId: purchase.cardId,
         number: index + 1,
-        total: installmentCents(Math.round(purchase.amount * 100), count, index) / 100,
+        total: (installmentCents(Math.round(purchase.amount * 100), count, index) + adjustment) / 100,
         dueDate: addMonths(purchase.firstInstallmentDate ?? purchase.purchaseDate, index),
         participantAmounts,
       };

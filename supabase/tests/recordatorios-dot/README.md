@@ -444,3 +444,28 @@ Pruebas con los binarios locales de PostgreSQL y datos ficticios.
 bash supabase/tests/validate_recordatorios_migration.sh --dot-directos
 node --test features/recordatorios/tests/*.test.mjs
 ```
+
+### Redondeo en pagos directos de tasa cero
+
+La migración [recordatorios_redondeo.sql](../../recordatorios_redondeo.sql)
+depende de la versión de varias compras. Su publicación requiere autorización.
+En «Propuestas de Dot», Erick puede marcar una diferencia de redondeo en la
+compra correspondiente. La revisión conserva el ID, la referencia, el total
+y el reparto. La nueva versión muestra el importe anterior y el real de la
+cuota y el ajuste inverso de la última pendiente. Erick debe aprobar esa
+versión para registrar el pago. En el panel manual se marca la diferencia y
+se confirma el ajuste mostrado.
+
+La primera cuota pendiente debe estar sin coberturas previas y diferir por
+exactamente un centavo. Si falta una cuota posterior pendiente, cambia el
+saldo o la diferencia es mayor, se requiere revisión. Los pagos parciales
+ordinarios mantienen su saldo. El ajuste autorizado queda en
+`reminder_financial_operations.result.preview.request.rounding`. La lectura
+financiera deriva los importes de las cuotas sin alterar las compras ni
+crear abonos por el centavo.
+
+La prueba `--dot-directos` incluye una propuesta ficticia anterior a la
+migración por $133.34. De ese total, $120.21 cubren cartera y $13.13 cubren
+Galvanissa. En el ejemplo de tres cuotas de $13.14, diciembre queda en
+$13.13, enero en $13.14 y febrero en $13.15. También se comprueban el
+redondeo inverso, los reintentos y el pago del saldo ajustado.

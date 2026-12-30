@@ -241,3 +241,127 @@ select fixture.assert_true(fixture.draft(505)->>'status'='review_required'
   and (select sum(amount)=14.13 from public.reminder_card_applications where purchase_id=fixture.id(504)),
   'Saldo cambiado en la segunda compra impide aplicar la primera');
 reset role;
+
+-- Propuesta anterior a la migración con la diferencia real de un centavo.
+insert into public.reminder_shared_cases(id,owner_id,title,case_type)
+values(fixture.id(601),fixture.id(1),'Compras de Erick','installment');
+insert into public.reminder_case_participants(id,owner_id,case_id,name)
+values(fixture.id(602),fixture.id(1),fixture.id(601),'Erick');
+insert into public.reminder_shared_purchases(id,owner_id,case_id,card_id,description,purchase_date,
+  amount,first_opportunity,second_opportunity,installment_count,first_installment_date)
+values
+  (fixture.id(603),fixture.id(1),fixture.id(601),fixture.id(401),'Compra de cartera','2026-11-20',
+    240.42,'2026-12-15','2027-01-15',2,'2026-12-15'),
+  (fixture.id(604),fixture.id(1),fixture.id(601),fixture.id(401),'Galvanissa','2026-11-21',
+    39.42,'2026-12-15','2027-01-15',3,'2026-12-15'),
+  (fixture.id(605),fixture.id(1),fixture.id(601),fixture.id(401),'Otra compra','2026-11-21',
+    26.28,'2026-12-15','2027-01-15',2,'2026-12-15');
+insert into public.reminder_purchase_shares(owner_id,purchase_id,participant_id,amount)
+values (fixture.id(1),fixture.id(603),fixture.id(602),240.42),
+       (fixture.id(1),fixture.id(604),fixture.id(602),39.42),
+       (fixture.id(1),fixture.id(605),fixture.id(602),26.28);
+
+create function fixture.round_target(n integer,amount numeric) returns jsonb language sql as $$
+  select jsonb_build_object('case_id',fixture.id(601),'purchase_id',fixture.id(n),
+    'participant_id',fixture.id(602),'amount',amount)
+$$;
+set role reminder_dot;
+select set_config('request.jwt.claim.sub',fixture.id(3)::text,false);
+insert into fixture.drafts values(601,fixture.transfer('tc-redondeo',
+  jsonb_build_array(fixture.round_target(603,120.21),fixture.round_target(604,13.13))));
+select fixture.transfer('tc-parcial',jsonb_build_array(fixture.round_target(605,13.13)),13.13);
+select fixture.transfer('tc-diferencia',jsonb_build_array(fixture.round_target(605,13.12)),13.12);
+reset role;
+\ir ../../recordatorios_redondeo.sql
+\ir ../../recordatorios_redondeo.sql
+create function fixture.round_review(p jsonb,n integer,quota integer) returns jsonb language sql as $$
+  select public.reminder_dot_review_rounding((p->>'id')::uuid,(p->>'revision')::integer,p->'preview',fixture.id(n),quota)
+$$;
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+insert into fixture.drafts values(602,fixture.direct_review('tc-redondeo'));
+select fixture.assert_true(fixture.draft(602)->'preview'->'applications' @>
+  '[{"assigned_cents":1314,"amount_cents":1313,"pending_after_cents":1}]','Sin marcar queda un centavo pendiente');
+set role reminder_dot;
+select set_config('request.jwt.claim.sub',fixture.id(3)::text,false);
+select fixture.expect_error('Dot no concilia','42501',$$select fixture.round_review(fixture.draft(602),604,1)$$);
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(2)::text,false);
+select fixture.expect_error('Otro propietario no concilia','42501',$$select fixture.round_review(fixture.draft(602),604,1)$$);
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+select fixture.expect_error('Más de un centavo','PT409',$$select fixture.round_review(fixture.direct_review('tc-diferencia'),605,1)$$);
+select fixture.expect_error('Última cuota','PT409',$$select fixture.round_review(fixture.direct_review('tc-parcial'),605,2)$$);
+insert into fixture.drafts values(603,fixture.round_review(fixture.draft(602),604,1));
+select fixture.assert_true(fixture.draft(603)->>'id'=fixture.draft(602)->>'id'
+  and fixture.draft(603)->>'reference'='tc-redondeo' and fixture.draft(603)->>'revision'='2'
+  and fixture.draft(603)->>'status'='review_required'
+  and fixture.draft(603)->'preview'->'rounding' @>
+    '[{"scheduled_cents":1314,"actual_cents":1313,"source_quota":1,"last_quota":3,"last_after_cents":1315}]'
+  and fixture.draft(603)->'preview'->'applications' @>
+    '[{"assigned_cents":1313,"amount_cents":1313,"pending_after_cents":0,"due_date":"2026-12-15"}]'
+  and not exists(select from public.reminder_shared_payments where case_id=fixture.id(601)),
+  'Mismo borrador con nueva revisión, sin contabilizar durante la revisión');
+select fixture.expect_error('Revisión antigua','PT409',$$select fixture.direct_decide(fixture.draft(602))$$);
+insert into fixture.drafts values(604,fixture.direct_decide(fixture.draft(603)));
+select fixture.assert_true(fixture.draft(604)=fixture.direct_decide(fixture.draft(603))
+  and (select count(*)=1 and sum(amount)=133.34 from public.reminder_shared_payments where case_id=fixture.id(601))
+  and (select count(*)=2 and sum(amount)=133.34 from public.reminder_card_applications where case_id=fixture.id(601))
+  and (select count(*)=2 and sum(amount)=133.34 from public.reminder_obligation_applications where case_id=fixture.id(601))
+  and (select count(*)=:initial_receipts from public.reminder_payment_receipts)
+  and (select result#>'{preview,request,rounding}'=fixture.draft(603)->'preview'->'rounding'
+    from public.reminder_financial_operations where id=(fixture.draft(604)->>'id')::uuid),
+  'Una operación, sin abono ficticio ni duplicación por reintento, con trazabilidad');
+select fixture.assert_true(public.reminder_financial_snapshot(fixture.id(1))->'coverage' @> jsonb_build_array(
+  jsonb_build_object('purchase_id',fixture.id(604),'installment_number',1,'received_cents',1313,'card_cents',1313,'rounding_cents',-1),
+  jsonb_build_object('purchase_id',fixture.id(604),'installment_number',3,'received_cents',0,'card_cents',0,'rounding_cents',1))
+  and (select amount=39.42 and first_installment_date='2026-12-15' from public.reminder_shared_purchases where id=fixture.id(604)),
+  'Diciembre cubierto, centavo en febrero, total y fechas intactos');
+select fixture.direct_decide(fixture.direct_review('tc-parcial'));
+select fixture.assert_true(not exists(select from public.reminder_financial_operations
+  where id=(fixture.direct_review('tc-parcial')->>'id')::uuid and result#>'{preview,request,rounding}' is not null),
+  'El pago parcial ordinario no concilia');
+reset role;
+select fixture.assert_true((select array_agg(public.reminder_obligation_amount(fixture.id(1),fixture.id(601),
+  fixture.id(604),fixture.id(602),n) order by n)=array[13.13,13.14,13.15] from generate_series(1,3) n),
+  'Importes efectivos para abonos futuros');
+set role reminder_dot;
+select set_config('request.jwt.claim.sub',fixture.id(3)::text,false);
+select fixture.assert_true(public.reminder_dot_snapshot()#>'{financial,coverage}' @>
+  jsonb_build_array(jsonb_build_object('purchase_id',fixture.id(604),'installment_number',3,'rounding_cents',1)),
+  'Dot ve el calendario corregido');
+reset role;
+
+-- El calendario ajustado se usa también en los pagos siguientes.
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+select public.reminder_direct_participant_payment(fixture.id(1),fixture.id(606),fixture.id(601),
+  fixture.id(604),fixture.id(602),fixture.id(401),26.29,'2027-02-20','pago siguiente');
+select fixture.assert_true((select sum(amount)=39.42 from public.reminder_card_applications where purchase_id=fixture.id(604))
+  and (select sum(amount)=39.42 from public.reminder_obligation_applications where purchase_id=fixture.id(604)),
+  'Se puede pagar el saldo ajustado sin superar el total de la compra');
+reset role;
+insert into public.reminder_shared_purchases(id,owner_id,case_id,card_id,description,purchase_date,
+  amount,first_opportunity,second_opportunity,installment_count,first_installment_date)
+values(fixture.id(607),fixture.id(1),fixture.id(601),fixture.id(401),'Redondeo inverso','2026-11-21',
+  26.28,'2026-12-15','2027-01-15',2,'2026-12-15');
+insert into public.reminder_purchase_shares(owner_id,purchase_id,participant_id,amount)
+values(fixture.id(1),fixture.id(607),fixture.id(602),26.28);
+create function fixture.manual_round(p_adjustment jsonb) returns jsonb language sql as $$
+  select public.reminder_direct_rounding_payment(fixture.id(1),fixture.id(608),fixture.id(601),
+    fixture.id(607),fixture.id(602),fixture.id(401),13.15,'2026-12-23','pago real',p_adjustment)
+$$;
+insert into fixture.drafts values(607,reminder_dot_private.rounding_adjustment(fixture.id(1),
+  (fixture.round_target(607,13.15)-'amount')||'{"amount_cents":1315}',1));
+select fixture.assert_true(fixture.draft(607) @> '{"delta_cents":1,"last_after_cents":1313}',
+  'Centavo adicional en diciembre se descuenta de la última cuota');
+set role authenticated;
+select fixture.expect_error('Importe revisado alterado','23503',$$select fixture.manual_round(
+  jsonb_set(fixture.draft(607),'{last_after_cents}','1312'))$$);
+insert into fixture.drafts values(608,fixture.manual_round(fixture.draft(607)));
+select fixture.assert_true(fixture.manual_round(fixture.draft(607))=fixture.draft(608)
+  and (select count(*)=1 and sum(amount)=13.15 from public.reminder_card_applications where purchase_id=fixture.id(607)),
+  'Confirmación manual y reintento idéntico con un solo abono');
+reset role;
+select fixture.assert_true(reminder_dot_private.rounding_adjustment(fixture.id(1),
+  (fixture.round_target(607,13.12)-'amount')||'{"amount_cents":1312}',2) is null,
+  'Una última cuota pendiente requiere revisión');

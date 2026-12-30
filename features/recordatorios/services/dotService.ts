@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { NewPurchaseInput } from "@/features/recordatorios/types";
+import type { NewPurchaseInput, RoundingAdjustment } from "@/features/recordatorios/types";
 import { assembleReminderData, type DistributionTarget, type ReminderDataRows, type ReceiptRequest, type ReceiptPlan } from "@/features/recordatorios/services/remindersService";
 
 export type SpotifyTarget = { member_id: string; billing_month: string; amount: number };
@@ -38,6 +38,7 @@ export type DirectProposal = {
     title?: string; description?: string; participant?: string; card?: string; issue: string | null;
     purchases?: { title: string; description: string; participant: string; purchase_id: string; amount_cents: number }[];
     applications: ReceiptPlan["applications"];
+    rounding?: RoundingAdjustment[];
     duplicates: { id: string; date: string; amount: number; route: string; same_reference: boolean }[];
   };
 };
@@ -46,6 +47,11 @@ export const loadDotDirectCards = (client: SupabaseClient) =>
   rpc<DirectCard[]>(client, "reminder_dot_direct_cards");
 export const listDirectProposals = (client: SupabaseClient, offset: number) =>
   rpc<DirectProposal[]>(client, "reminder_dot_direct_list", { p_offset: offset });
+export const reviewDirectRounding = (client: SupabaseClient, proposal: DirectProposal, purchaseId: string, source: number | null) =>
+  rpc<DirectProposal>(client, "reminder_dot_review_rounding", {
+    p_proposal_id: proposal.id, p_revision: proposal.revision, p_expected_preview: proposal.preview,
+    p_purchase_id: purchaseId, p_source: source,
+  });
 export const decideDirectProposal = (client: SupabaseClient, proposal: DirectProposal, decision: "approved" | "rejected", distinct: boolean) =>
   rpc<DirectProposal>(client, "reminder_dot_direct_decide", {
     p_proposal_id: proposal.id, p_revision: proposal.revision, p_expected_preview: proposal.preview,

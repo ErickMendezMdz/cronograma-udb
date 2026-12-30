@@ -87,6 +87,13 @@ export type FundAllocation = {
 export type FinancialCoverage = {
   case_id: string; purchase_id: string; participant_id: string; installment_number: number;
   received_cents: number; historical_received_cents: number; card_cents: number; historical_card_cents: number;
+  rounding_cents?: number;
+};
+export type RoundingAdjustment = {
+  case_id: string; purchase_id: string; participant_id: string;
+  source_quota: number; last_quota: number; delta_cents: number;
+  scheduled_cents: number; actual_cents: number; last_before_cents: number; last_after_cents: number;
+  last_paid_cents: number; last_card_cents: number;
 };
 export type ManagedBalance = {
   case_id: string; participant_id: string; paid_cents: number; card_cents: number;

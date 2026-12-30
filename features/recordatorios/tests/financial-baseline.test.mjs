@@ -184,6 +184,24 @@ test("el primer pago directo abre la compra de la tarjeta elegida, incluso sin a
   assert.doesNotMatch(html, /Compra B|Cuenta receptora|Confirmar recepción/);
 });
 
+test("el redondeo cambia solo las cuotas de la compra y del responsable indicado", () => {
+  const data = sharedCase([purchase("Galvanissa", 39.42, 3, "2026-12-15")], []);
+  const coverage = { case_id: data.id, purchase_id: "Galvanissa", participant_id: participant.id,
+    historical_received_cents: 0, historical_card_cents: 0 };
+  data.coverage = [
+    { ...coverage, installment_number: 1, received_cents: 1313, card_cents: 1313, rounding_cents: -1 },
+    { ...coverage, installment_number: 3, received_cents: 0, card_cents: 0, rounding_cents: 1 },
+  ];
+  const rows = getInstallmentCoverage(data);
+  assert.deepEqual(rows.map(row => row.dueDate), ["2026-12-15", "2027-01-15", "2027-02-15"]);
+  assert.deepEqual(rows.map(row => row.totalCents), [1313, 1314, 1315]);
+  assert.equal(rows[0].participantCoverage[participant.id].pendingCents, 0);
+  assert.equal(rows[0].cardSharesCovered, true);
+  assert.equal(rows[2].paidToCardCents, 0);
+  assert.equal(rows.reduce((total, row) => total + row.totalCents, 0), 3942);
+  assert.equal(data.purchases[0].amount, 39.42);
+});
+
 function renderCaseDetail(data) {
   const noMutation = async () => false;
   const detail = data.caseType === "shared" ? SharedCaseDetail : InstallmentCaseDetail;

@@ -11,7 +11,7 @@ import { formatMoney, getInstallmentCoverage, localDateValue } from "../utils";
 import type { DistributionTarget } from "../services/remindersService";
 import {
   approveDotProposal, decidePurchaseProposal, getPurchaseProposal, linkDotProposal, listDotProposals,
-  decideDirectProposal, listDirectProposals, loadDotDirectCards, type DirectCard, type DirectProposal,
+  decideDirectProposal, listDirectProposals, loadDotDirectCards, reviewDirectRounding, type DirectCard, type DirectProposal,
   listPurchaseProposals, loadDotObligations, loadDotSpotify, loadPurchaseCatalog, rejectDotProposal,
   reviewDotProposal, submitCompactProposal, submitDotProposal, type DotProposal, type DotReview,
   type DotReceiptRequest, type PurchaseCatalog, type PurchaseProposal, type SpotifyPending, type SpotifyTarget,
@@ -219,10 +219,11 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   </div>;
 }
 
-export function DirectPaymentSummary({ proposal, busy, onDecision }: {
+export function DirectPaymentSummary({ proposal, busy, onDecision, onRounding }: {
   proposal: DirectProposal;
   busy: boolean;
   onDecision: (decision: "approved" | "rejected", distinct: boolean) => void;
+  onRounding: (purchaseId: string, source: number | null) => void;
 }) {
   const [distinct, setDistinct] = useState(false);
   const { preview, status } = proposal;
@@ -235,10 +236,25 @@ export function DirectPaymentSummary({ proposal, busy, onDecision }: {
       {item.participant} · {item.title} · {item.description} · {formatMoney(item.amount_cents / 100)}
     </p>)}
     {!preview.purchases && preview.description && <p>{preview.participant} · {preview.title} · {preview.description}</p>}
-    {preview.applications.map(row => <p key={row.purchase_id + "/" + row.installment_number}>
-      {preview.purchases && preview.purchases.find(item => item.purchase_id === row.purchase_id)?.description + " · "}
-      Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}
-    </p>)}
+    {preview.applications.map(row => {
+      const purchase = preview.purchases?.find(item => item.purchase_id === row.purchase_id);
+      const first = preview.applications.find(item => item.purchase_id === row.purchase_id) === row;
+      const actual = purchase?.amount_cents ?? Math.round(proposal.amount * 100);
+      const marked = preview.rounding?.some(item => item.purchase_id === row.purchase_id);
+      return <div key={row.purchase_id + "/" + row.installment_number}>
+        <p>{purchase && purchase.description + " · "}Cuota {row.installment_number} · {row.due_date} · {formatMoney(row.amount_cents / 100)} · Pendiente {formatMoney(row.pending_after_cents / 100)}</p>
+        {pending && first && !marked && row.covered_before_cents === 0 && actual !== row.assigned_cents &&
+          <Button variant="secondary" disabled={busy} onClick={() => onRounding(row.purchase_id, row.installment_number)}>
+            Marcar diferencia de redondeo
+          </Button>}
+      </div>;
+    })}
+    {preview.rounding?.map(item => <div key={item.purchase_id} className="space-y-1 text-amber-200">
+      <p>Redondeo · {preview.purchases?.find(p => p.purchase_id === item.purchase_id)?.description ?? preview.description}</p>
+      <p>Cuota {item.source_quota} · {formatMoney(item.scheduled_cents / 100)} → {formatMoney(item.actual_cents / 100)}</p>
+      <p>Última cuota pendiente ({item.last_quota}) · {formatMoney(item.last_before_cents / 100)} → {formatMoney(item.last_after_cents / 100)}</p>
+      {pending && <Button variant="secondary" disabled={busy} onClick={() => onRounding(item.purchase_id, null)}>Quitar ajuste</Button>}
+    </div>)}
     {preview.issue && <p className="text-amber-200">{preview.issue}</p>}
     {pending && preview.duplicates.length > 0 && <div className="space-y-1 text-amber-200">
       <p>{duplicate ? "Ya existe un pago con esta referencia." : "Hay pagos coincidentes en la tarjeta."}</p>
@@ -281,6 +297,11 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
     setDirect(await listDirectProposals(client, page));
     setDirectOffset(page);
   }
+  async function reviewRounding(proposal: DirectProposal, purchaseId: string, source: number | null) {
+    const next = await reviewDirectRounding(client, proposal, purchaseId, source);
+    setDirect(current => current.map(item => item.id === next.id ? next : item));
+    action.setMessage("Revisá la nueva versión de la misma propuesta antes de aprobar el pago.");
+  }
   async function decideDirect(proposal: DirectProposal, decision: "approved" | "rejected", distinct: boolean) {
     const next = await decideDirectProposal(client, proposal, decision, distinct);
     setDirect(current => current.map(item => item.id === next.id ? next : item));
@@ -320,6 +341,7 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
       {(direct.length > 0 || directOffset > 0) && <div className="space-y-3">
         <h2 className="font-semibold">Pagos directos a TC</h2>
         {direct.map(proposal => <DirectPaymentSummary key={proposal.id + "/" + proposal.revision}
+          onRounding={(purchaseId, source) => action.run(() => reviewRounding(proposal, purchaseId, source))}
           proposal={proposal} busy={action.busy} onDecision={(decision, distinct) =>
             action.run(() => decideDirect(proposal, decision, distinct))} />)}
         {(directOffset > 0 || direct.length === 20) && <div className="flex gap-2">
