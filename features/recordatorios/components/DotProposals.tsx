@@ -11,7 +11,7 @@ import { formatMoney, getInstallmentCoverage, localDateValue } from "../utils";
 import type { DistributionTarget } from "../services/remindersService";
 import {
   approveDotProposal, decidePurchaseProposal, getPurchaseProposal, linkDotProposal, listDotProposals,
-  decideDirectProposal, listDirectProposals, loadDotDirectCards, reviewDirectRounding, type DirectCard, type DirectProposal,
+  decideDirectProposal, listDirectProposals, loadDotDirectCards, reopenDirectProposal, reviewDirectRounding, type DirectCard, type DirectProposal,
   listPurchaseProposals, loadDotObligations, loadDotSpotify, loadPurchaseCatalog, rejectDotProposal,
   reviewDotProposal, submitCompactProposal, submitDotProposal, type DotProposal, type DotReview,
   type DotReceiptRequest, type PurchaseCatalog, type PurchaseProposal, type SpotifyPending, type SpotifyTarget,
@@ -219,11 +219,12 @@ export function DotDashboard({ client }: { client: SupabaseClient }) {
   </div>;
 }
 
-export function DirectPaymentSummary({ proposal, busy, onDecision, onRounding }: {
+export function DirectPaymentSummary({ proposal, busy, onDecision, onRounding, onReopen }: {
   proposal: DirectProposal;
   busy: boolean;
   onDecision: (decision: "approved" | "rejected", distinct: boolean) => void;
   onRounding: (purchaseId: string, source: number | null) => void;
+  onReopen: () => void;
 }) {
   const [distinct, setDistinct] = useState(false);
   const { preview, status } = proposal;
@@ -232,6 +233,9 @@ export function DirectPaymentSummary({ proposal, busy, onDecision, onRounding }:
   return <article className="space-y-2 rounded-xl bg-slate-950 p-3">
     <p className="font-semibold">{preview.card} · {formatMoney(proposal.amount)} · {proposal.paid_at}</p>
     <p className="break-all text-sm">Referencia {proposal.reference} · Revisión {proposal.revision} · {status === "review_required" ? "Revisá los cambios" : statuses[status]}</p>
+    {proposal.reopen_history?.map(item => <p key={item.revision} className="text-sm text-slate-400">
+      Revisión {item.revision} · Rechazada el {new Date(item.decided_at).toLocaleString("es-SV")} · Reabierta el {new Date(item.reopened_at).toLocaleString("es-SV")}
+    </p>)}
     {preview.purchases?.map(item => <p key={item.purchase_id}>
       {item.participant} · {item.title} · {item.description} · {formatMoney(item.amount_cents / 100)}
     </p>)}
@@ -256,6 +260,9 @@ export function DirectPaymentSummary({ proposal, busy, onDecision, onRounding }:
       {pending && <Button variant="secondary" disabled={busy} onClick={() => onRounding(item.purchase_id, null)}>Quitar ajuste</Button>}
     </div>)}
     {preview.issue && <p className="text-amber-200">{preview.issue}</p>}
+    {status === "rejected" && !proposal.payment_id && <Button variant="secondary" disabled={busy} onClick={onReopen}>
+      Reabrir propuesta
+    </Button>}
     {pending && preview.duplicates.length > 0 && <div className="space-y-1 text-amber-200">
       <p>{duplicate ? "Ya existe un pago con esta referencia." : "Hay pagos coincidentes en la tarjeta."}</p>
       {preview.duplicates.map(item => <p key={item.id}>{item.date} · {formatMoney(item.amount)} · {item.route === "direct_card" ? "Directo" : "Desde cuenta"}</p>)}
@@ -296,6 +303,11 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
   async function fetchDirect(page: number) {
     setDirect(await listDirectProposals(client, page));
     setDirectOffset(page);
+  }
+  async function reopenDirect(proposal: DirectProposal) {
+    const next = await reopenDirectProposal(client, proposal);
+    setDirect(current => current.map(item => item.id === next.id ? next : item));
+    action.setMessage("Propuesta reabierta. Revisá el nuevo reparto y marcá el redondeo si corresponde antes de aprobar.");
   }
   async function reviewRounding(proposal: DirectProposal, purchaseId: string, source: number | null) {
     const next = await reviewDirectRounding(client, proposal, purchaseId, source);
@@ -341,6 +353,7 @@ export function OwnerProposals({ client, cases, accounts, reload, onClose }: {
       {(direct.length > 0 || directOffset > 0) && <div className="space-y-3">
         <h2 className="font-semibold">Pagos directos a TC</h2>
         {direct.map(proposal => <DirectPaymentSummary key={proposal.id + "/" + proposal.revision}
+          onReopen={() => action.run(() => reopenDirect(proposal))}
           onRounding={(purchaseId, source) => action.run(() => reviewRounding(proposal, purchaseId, source))}
           proposal={proposal} busy={action.busy} onDecision={(decision, distinct) =>
             action.run(() => decideDirect(proposal, decision, distinct))} />)}

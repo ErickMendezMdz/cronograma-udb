@@ -291,9 +291,49 @@ select fixture.expect_error('Otro propietario no concilia','42501',$$select fixt
 select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
 select fixture.expect_error('Más de un centavo','PT409',$$select fixture.round_review(fixture.direct_review('tc-diferencia'),605,1)$$);
 select fixture.expect_error('Última cuota','PT409',$$select fixture.round_review(fixture.direct_review('tc-parcial'),605,2)$$);
-insert into fixture.drafts values(603,fixture.round_review(fixture.draft(602),604,1));
+-- Rechazo anterior a la migración. El reenvío de Dot nunca reabre por sí solo.
+insert into fixture.drafts values(610,fixture.direct_decide(fixture.draft(602),'rejected'));
+reset role;
+\ir ../../recordatorios_dot_reabrir_directos.sql
+\ir ../../recordatorios_dot_reabrir_directos.sql
+create function fixture.reopen_direct(p jsonb) returns jsonb language sql as $$
+  select public.reminder_dot_reopen_direct((p->>'id')::uuid,(p->>'revision')::integer,p->'preview')
+$$;
+set role reminder_dot;
+select set_config('request.jwt.claim.sub',fixture.id(3)::text,false);
+select fixture.assert_true(fixture.transfer('tc-redondeo',
+  jsonb_build_array(fixture.round_target(603,120.21),fixture.round_target(604,13.13))) @>
+  jsonb_build_object('status','rejected','proposal_id',fixture.draft(610)->>'id'),
+  'El reenvío devuelve la misma propuesta rechazada');
+select fixture.expect_error('Dot no puede reabrir','42501',$$select fixture.reopen_direct(fixture.draft(610))$$);
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(2)::text,false);
+select fixture.expect_error('Otro propietario no puede reabrir','42501',$$select fixture.reopen_direct(fixture.draft(610))$$);
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+select fixture.expect_error('No se reabre una aprobada','PT409',$$select fixture.reopen_direct(fixture.direct_review('tc-133'))$$);
+select fixture.expect_error('No se reabre una pendiente','PT409',$$select fixture.reopen_direct(fixture.direct_review('tc-parcial'))$$);
+select fixture.expect_error('Resumen de rechazo alterado','PT409',$$select fixture.reopen_direct(
+  jsonb_set(fixture.draft(610),'{preview,card}','"Otra"'))$$);
+insert into fixture.drafts values(611,fixture.reopen_direct(fixture.draft(610)));
+select fixture.assert_true(fixture.draft(611)->>'id'=fixture.draft(610)->>'id'
+  and fixture.draft(611)->>'reference'=fixture.draft(610)->>'reference'
+  and fixture.draft(611)->>'amount'='133.34' and fixture.draft(611)->>'revision'='2'
+  and fixture.draft(611)->>'status'='pending' and fixture.draft(611)->'reopen_history' @> '[{"status":"rejected","revision":1}]'
+  and not exists(select from public.reminder_shared_payments where case_id=fixture.id(601))
+  and not exists(select from public.reminder_financial_operations where id=(fixture.draft(611)->>'id')::uuid),
+  'Una sola propuesta pendiente, sin movimientos al reabrir');
+select fixture.expect_error('El reintento no reabre dos veces','PT409',$$select fixture.reopen_direct(fixture.draft(610))$$);
+select fixture.expect_error('La versión rechazada no se puede aprobar','PT409',$$select fixture.direct_decide(fixture.draft(610))$$);
+reset role;
+select fixture.assert_true((select count(*)=1 and bool_and(reopen_history->0->'preview'=fixture.draft(610)->'preview'
+  and reopen_history->0->>'decided_by'=fixture.id(1)::text and reopen_history->0->>'reopened_by'=fixture.id(1)::text
+  and reopen_history->0->>'decided_at' is not null and reopen_history->0->>'reopened_at' is not null)
+  from reminder_dot_private.direct_proposals where reference='tc-redondeo'),
+  'Se conserva el rechazo completo con responsable y fechas');
+set role authenticated;
+insert into fixture.drafts values(603,fixture.round_review(fixture.draft(611),604,1));
 select fixture.assert_true(fixture.draft(603)->>'id'=fixture.draft(602)->>'id'
-  and fixture.draft(603)->>'reference'='tc-redondeo' and fixture.draft(603)->>'revision'='2'
+  and fixture.draft(603)->>'reference'='tc-redondeo' and fixture.draft(603)->>'revision'='3'
   and fixture.draft(603)->>'status'='review_required'
   and fixture.draft(603)->'preview'->'rounding' @>
     '[{"scheduled_cents":1314,"actual_cents":1313,"source_quota":1,"last_quota":3,"last_after_cents":1315}]'
@@ -317,6 +357,13 @@ select fixture.assert_true(public.reminder_financial_snapshot(fixture.id(1))->'c
   and (select amount=39.42 and first_installment_date='2026-12-15' from public.reminder_shared_purchases where id=fixture.id(604)),
   'Diciembre cubierto, centavo en febrero, total y fechas intactos');
 select fixture.direct_decide(fixture.direct_review('tc-parcial'));
+select fixture.direct_decide(fixture.direct_review('tc-diferencia'),'rejected');
+insert into fixture.drafts values(612,fixture.reopen_direct(fixture.direct_review('tc-diferencia')));
+select fixture.assert_true(fixture.draft(612)->'preview'->'applications' @>
+  '[{"covered_before_cents":1313,"amount_cents":1},{"installment_number":2,"amount_cents":1311}]',
+  'La reapertura recalcula el reparto con el saldo actual');
+select fixture.direct_decide(fixture.draft(612),'rejected');
+select fixture.expect_error('Revisión vieja tras otro rechazo','PT409',$$select fixture.reopen_direct(fixture.draft(612)||'{"revision":1}')$$);
 select fixture.assert_true(not exists(select from public.reminder_financial_operations
   where id=(fixture.direct_review('tc-parcial')->>'id')::uuid and result#>'{preview,request,rounding}' is not null),
   'El pago parcial ordinario no concilia');
@@ -365,3 +412,28 @@ reset role;
 select fixture.assert_true(reminder_dot_private.rounding_adjustment(fixture.id(1),
   (fixture.round_target(607,13.12)-'amount')||'{"amount_cents":1312}',2) is null,
   'Una última cuota pendiente requiere revisión');
+
+-- Los controles de duplicados se recalculan y vuelven a exigirse al aprobar.
+set role authenticated;
+select set_config('request.jwt.claim.sub',fixture.id(1)::text,false);
+insert into fixture.drafts values(613,fixture.reopen_direct(fixture.direct_review('ficticio-03')));
+select fixture.assert_true(jsonb_array_length(fixture.draft(613)->'preview'->'duplicates')>0,
+  'Las coincidencias por fecha y monto siguen visibles');
+select fixture.expect_error('Reabrir no exonera la revisión de duplicados','PT409',$$
+  select fixture.direct_decide(fixture.draft(613))$$);
+select fixture.direct_decide(fixture.draft(613),'rejected');
+select public.reminder_direct_participant_payment(fixture.id(1),fixture.id(614),fixture.id(601),
+  fixture.id(607),fixture.id(602),fixture.id(401),1,'2026-12-23','TC-DIFERENCIA');
+select fixture.expect_error('Referencia ya aplicada manualmente','PT409',$$
+  select fixture.reopen_direct(fixture.direct_review('tc-diferencia'))$$);
+select fixture.assert_true(fixture.direct_review('tc-diferencia')->>'status'='rejected'
+  and jsonb_array_length(fixture.direct_review('tc-diferencia')->'reopen_history')=1,
+  'El bloqueo conserva el rechazo y el historial');
+reset role;
+-- Una clave financiera existente impide reabrir incluso sin vínculo de pago.
+insert into public.reminder_financial_operations(owner_id,id,operation_type,request_hash)
+values(fixture.id(1),(fixture.draft(613)->>'id')::uuid,'card_payment','operacion-ficticia');
+set role authenticated;
+select fixture.expect_error('Clave de operación ya utilizada','PT409',$$
+  select fixture.reopen_direct(fixture.direct_review('ficticio-03'))$$);
+reset role;

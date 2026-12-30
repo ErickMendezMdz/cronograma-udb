@@ -469,3 +469,21 @@ migración por $133.34. De ese total, $120.21 cubren cartera y $13.13 cubren
 Galvanissa. En el ejemplo de tres cuotas de $13.14, diciembre queda en
 $13.13, enero en $13.14 y febrero en $13.15. También se comprueban el
 redondeo inverso, los reintentos y el pago del saldo ajustado.
+
+### Reabrir un pago directo rechazado
+
+Aplicar [recordatorios_dot_reabrir_directos.sql](../../recordatorios_dot_reabrir_directos.sql)
+después de la migración de redondeo y antes de publicar el portal. En
+«Propuestas de Dot», Erick puede elegir «Reabrir propuesta» en un pago directo
+rechazado. Reenviar la misma referencia desde Dot devuelve su estado actual.
+
+La reapertura conserva el ID, la referencia, el monto y los destinos. Guarda
+la revisión rechazada, el resumen anterior, las fechas y el responsable en
+`reopen_history`. La nueva revisión queda pendiente con cuotas y coincidencias
+recalculadas. Si corresponde, marcar el redondeo de nuevo y revisar la versión
+resultante antes de aprobar. Solo la aprobación registra el movimiento.
+
+Se bloquea la reapertura si ya existe una operación, un pago con la misma
+referencia o un reparto inválido. Las coincidencias de fecha e importe
+requieren confirmar que se trata de otro pago. La prueba `--dot-directos`
+cubre el ciclo completo con la transferencia ficticia de $133.34.

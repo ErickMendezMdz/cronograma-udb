@@ -34,6 +34,7 @@ export type DirectCard = { purchase_id: string; card_id: string; name: string };
 export type DirectProposal = {
   id: string; revision: number; reference: string; amount: number; paid_at: string; payment_id: string | null;
   status: "pending" | "approved" | "rejected" | "review_required";
+  reopen_history?: { revision: number; status: "rejected"; decided_at: string; reopened_at: string }[];
   preview: {
     title?: string; description?: string; participant?: string; card?: string; issue: string | null;
     purchases?: { title: string; description: string; participant: string; purchase_id: string; amount_cents: number }[];
@@ -47,6 +48,10 @@ export const loadDotDirectCards = (client: SupabaseClient) =>
   rpc<DirectCard[]>(client, "reminder_dot_direct_cards");
 export const listDirectProposals = (client: SupabaseClient, offset: number) =>
   rpc<DirectProposal[]>(client, "reminder_dot_direct_list", { p_offset: offset });
+export const reopenDirectProposal = (client: SupabaseClient, proposal: DirectProposal) =>
+  rpc<DirectProposal>(client, "reminder_dot_reopen_direct", {
+    p_proposal_id: proposal.id, p_revision: proposal.revision, p_expected_preview: proposal.preview,
+  });
 export const reviewDirectRounding = (client: SupabaseClient, proposal: DirectProposal, purchaseId: string, source: number | null) =>
   rpc<DirectProposal>(client, "reminder_dot_review_rounding", {
     p_proposal_id: proposal.id, p_revision: proposal.revision, p_expected_preview: proposal.preview,

@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 register("./typescript-loader.mjs", import.meta.url);
-const { decideDirectProposal, decidePurchaseProposal, reviewDirectRounding, submitCompactProposal } = await import("../services/dotService.ts");
+const { decideDirectProposal, decidePurchaseProposal, reopenDirectProposal, reviewDirectRounding, submitCompactProposal } = await import("../services/dotService.ts");
 const { DotPurchaseSummary } = await import("../components/DotPurchaseSummary.tsx");
 
 const draft = {
@@ -68,6 +68,22 @@ test("una transferencia a TC se envía completa y rechaza una suma distinta", as
   assert.deepEqual(calls, [{ name: "reminder_dot_submit_direct_multi", args: {
     p_reference: "TC-133", p_card_id: "t", p_paid_at: "2026-12-22", p_amount: 133.34, p_targets: targets,
   } }]);
+});
+
+test("reabrir solo solicita la revisión del pago rechazado y conserva su identificador", async () => {
+  const calls = [];
+  const rejected = { id: "p", revision: 1, reference: "TC-133", status: "rejected", preview: { applications: [] } };
+  const client = { async rpc(name, args) {
+    calls.push({ name, args });
+    return { data: { ...rejected, status: "pending", revision: 2 } };
+  } };
+  const result = await reopenDirectProposal(client, rejected);
+  assert.deepEqual(calls, [{ name: "reminder_dot_reopen_direct", args: {
+    p_proposal_id: rejected.id, p_revision: rejected.revision, p_expected_preview: rejected.preview,
+  } }]);
+  assert.equal(result.status, "pending");
+  assert.equal(result.reference, rejected.reference);
+  assert.equal(result.id, rejected.id);
 });
 
 test("el redondeo revisa la propuesta existente y requiere una aprobación posterior", async () => {
